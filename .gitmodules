@@ -1,0 +1,12 @@
+[submodule "src/mackerel-linux"]
+	path = src/mackerel-linux
+	url = https://github.com/garrettjwilke/mackerel-linux.git
+[submodule "src/apps/nugbook"]
+	path = src/apps/nugbook
+	url = https://github.com/garrettjwilke/nugbook.git
+[submodule "src/apps/nugwiki"]
+	path = src/apps/nugwiki
+	url = https://github.com/garrettjwilke/nugwiki.git
+[submodule "src/apps/nugsurf"]
+	path = src/apps/nugsurf
+	url = https://github.com/garrettjwilke/nugsurf.git

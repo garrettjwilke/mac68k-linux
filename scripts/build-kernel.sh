@@ -1,0 +1,76 @@
+#!/bin/bash
+# Runs inside the macplus-build container.
+# Builds the Linux kernel from /repo/src/mackerel-linux for HDROOT (68000 or 68020).
+# Outputs: /repo/build/boot/kernel-<arch>.bin
+set -euo pipefail
+
+REPO="${REPO:-/repo}"
+ARCH="${1:-68000}"
+DEBUG="${DEBUG:-}"
+PROF="${PROF:-}"
+CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
+
+KSRC="$REPO/src/mackerel-linux"
+cd "$KSRC"
+
+# Refresh boot logo header from boot/asciilogo.txt
+python3 -I "$REPO/boot/mklogo.py" "$REPO/boot/asciilogo.txt" > arch/m68k/68000/macplus/nugget_logo.h
+
+if [ "$ARCH" = "68020" ]; then
+  V="-nethd-radius"
+  CONFIGS="macplus_defconfig macplus_net.config macplus_hdroot.config macplus_radius.config"
+else
+  V="-nethd"
+  CONFIGS="macplus_defconfig macplus_net.config macplus_hdroot.config"
+fi
+
+O="/home/build/work/kbuild$V"
+mkdir -p "$O"
+
+regen=
+[ -f "$O/.config" ] || regen=1
+for c in $CONFIGS; do
+  [ "arch/m68k/configs/$c" -nt "$O/.config" ] && regen=1
+done
+if [ -n "$regen" ]; then
+  make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" $CONFIGS >/dev/null
+fi
+
+if ! grep -q "^CONFIG_KERNELBASE=0x1000$" "$O/.config"; then
+  scripts/config --file "$O/.config" --set-val KERNELBASE 0x1000
+  make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
+fi
+
+# Lean default (strip PRINTK + SCC serial to save ~130 KB RAM); DEBUG=1 re-enables both.
+want=$([ -n "$DEBUG" ] && echo y || echo n)
+have_p=$(grep -q "^CONFIG_PRINTK=y" "$O/.config" && echo y || echo n)
+have_s=$(grep -q "^CONFIG_SERIAL_MACPLUS_SCC=y" "$O/.config" && echo y || echo n)
+if [ "$want" = y ]; then
+  want_cmd="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
+else
+  want_cmd="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
+fi
+if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
+  flag=$([ "$want" = y ] && echo --enable || echo --disable)
+  scripts/config --file "$O/.config" $flag PRINTK $flag MACPLUS_BOOTLOG \
+    $flag SERIAL_CORE $flag SERIAL_CORE_CONSOLE \
+    $flag SERIAL_MACPLUS_SCC $flag SERIAL_MACPLUS_SCC_CONSOLE
+  if [ "$want" = y ]; then
+    scripts/config --file "$O/.config" --set-val LOG_BUF_SHIFT 12
+  fi
+  scripts/config --file "$O/.config" --set-str BOOTPARAM_STRING "$want_cmd"
+  make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
+fi
+
+want_prof=$([ -n "$PROF" ] && echo y || echo n)
+if ! grep -q "^CONFIG_MACPLUS_PROF=$want_prof" "$O/.config" && { [ "$want_prof" = y ] || grep -q "^CONFIG_MACPLUS_PROF=y" "$O/.config"; }; then
+  scripts/config --file "$O/.config" $([ "$want_prof" = y ] && echo --enable || echo --disable) MACPLUS_PROF
+  make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
+fi
+
+make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" -j"$(nproc)" vmlinux
+
+mkdir -p "$REPO/build/boot"
+bss=0x$(${CROSS}nm "$O/vmlinux" | awk '/ __bss_start$/{print $1}')
+${CROSS}objcopy -O binary --pad-to="$bss" "$O/vmlinux" "$REPO/build/boot/kernel-$ARCH.bin"
+printf 'kernel [%s]: %d bytes\n' "$ARCH" "$(stat -c %s "$REPO/build/boot/kernel-$ARCH.bin")"

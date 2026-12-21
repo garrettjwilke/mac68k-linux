@@ -1,0 +1,49 @@
+#!/bin/bash
+# Runs inside the macplus-build container.
+# Generates shared font + icon headers into /repo/build/sdk/include and
+# builds libnug.a for the requested architecture (68000, 68020, or all).
+set -euo pipefail
+
+REPO="${REPO:-/repo}"
+ARCH_TARGET="${1:-all}"
+CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
+W=/home/build/work
+INC="$REPO/build/sdk/include"
+
+mkdir -p "$INC"
+
+# 1. Shared generated headers (fonts + desktop icons + about logo)
+REPO="$REPO" "$REPO/src/sdk/fonts/gen-fonts.sh" "$INC"
+python3 -I "$REPO/assets/icons/mkwmicons.py" --out "$INC"
+
+build_lib() {
+  local tag="$1"
+  local sysroot="$2"
+  local opt="$3"
+  local cpu="$4"
+  local outdir="$REPO/build/sdk/$tag"
+  mkdir -p "$outdir"
+
+  local common_flags="--sysroot=$sysroot -I$REPO/src/sdk/include -I$INC -I$REPO/src/sdk/lib -I$REPO/src/mackerel-linux/arch/m68k/include $opt $cpu -msep-data -fno-common -ffunction-sections -fdata-sections"
+
+  ${CROSS}gcc $common_flags -c -o "$outdir/nugapp.o" "$REPO/src/sdk/lib/nugapp.c"
+  ${CROSS}gcc $common_flags -c -o "$outdir/nugmodem.o" "$REPO/src/sdk/lib/nugmodem.c"
+  ${CROSS}gcc $cpu -c -o "$outdir/str68000.o" "$REPO/src/sdk/lib/str68000.S"
+  ${CROSS}gcc $cpu -c -o "$outdir/rowblit.o" "$REPO/src/sdk/lib/rowblit.S"
+
+  rm -f "$outdir/libnug.a"
+  ${CROSS}ar rcs "$outdir/libnug.a" \
+    "$outdir/nugapp.o" "$outdir/nugmodem.o" "$outdir/str68000.o" "$outdir/rowblit.o"
+  echo "sdk: built $outdir/libnug.a"
+}
+
+if [ "$ARCH_TARGET" = "68000" ] || [ "$ARCH_TARGET" = "all" ]; then
+  [ -d "$W/sysroot-bb" ] || RADIUS= "$REPO/docker/build-uclibc.sh" | tail -1
+  build_lib "68000" "$W/sysroot-bb" "-Os" "-m68000"
+fi
+
+if [ "$ARCH_TARGET" = "68020" ] || [ "$ARCH_TARGET" = "all" ]; then
+  [ -d "$W/sysroot-bb-radius" ] || RADIUS=1 "$REPO/docker/build-uclibc.sh" | tail -1
+  build_lib "68020"     "$W/sysroot-bb-radius" "-O2" "-m68020 -msoft-float"
+  build_lib "68020-fpu" "$W/sysroot-bb-radius" "-O2" "-m68020 -m68881"
+fi

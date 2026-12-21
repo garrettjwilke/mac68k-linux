@@ -1,0 +1,69 @@
+A GOT load, (mem (plus %a5 (const (unspec [sym] RELOC_GOT)))), could be
+narrowed: reload (and adjust_address, for byte stores of a pointer into a
+packed field under -mstrict-align) took an HImode or QImode piece of it as
+(const (plus (unspec [sym] RELOC_GOT) N)), and m68k_adjust_decorated_operand
+prints that as "sym+N@GOT" -- the GOT slot of sym+N, where the RTL means N
+bytes into sym's slot. The linker gives sym's slot, so the code read its
+high bytes: a cell number in a short came out wrong (LisaQuest), a pointer
+stored a byte at a time came out NULL (BusyBox grep's "(standard input)").
+
+- TARGET_MODE_DEPENDENT_ADDRESS_P: a GOT load's address is mode-dependent
+  (its slot is read whole), so simplify_subreg won't narrow it, and reload
+  loads the pointer into a register and takes the piece from there.
+- m68k_decompose_address: a GOT load with an addend isn't a legitimate
+  address (gcc makes none itself: sym+N is loaded as sym@GOT, then N
+  added), so adjust_address doesn't make one either.
+
+--- a/gcc/config/m68k/m68k.cc
++++ b/gcc/config/m68k/m68k.cc
+@@ -183,6 +183,7 @@
+ static void m68k_trampoline_init (rtx, tree, rtx);
+ static poly_int64 m68k_return_pops_args (tree, tree, poly_int64);
+ static rtx m68k_delegitimize_address (rtx);
++static bool m68k_mode_dependent_address_p (const_rtx, addr_space_t);
+ static void m68k_function_arg_advance (cumulative_args_t,
+ 				       const function_arg_info &);
+ static rtx m68k_function_arg (cumulative_args_t, const function_arg_info &);
+@@ -328,6 +329,9 @@
+ #undef TARGET_DELEGITIMIZE_ADDRESS
+ #define TARGET_DELEGITIMIZE_ADDRESS m68k_delegitimize_address
+ 
++#undef TARGET_MODE_DEPENDENT_ADDRESS_P
++#define TARGET_MODE_DEPENDENT_ADDRESS_P m68k_mode_dependent_address_p
++
+ #undef TARGET_FUNCTION_ARG
+ #define TARGET_FUNCTION_ARG m68k_function_arg
+ 
+@@ -2235,6 +2239,11 @@
+   if (GET_CODE (x) == PLUS
+       && XEXP (x, 0) == pic_offset_table_rtx)
+     {
++      /* Not with an addend: "sym+N@GOT" would be the slot of sym+N, not
++	 N bytes into sym's slot, which is what the address means.  */
++      if (GET_CODE (XEXP (x, 1)) == CONST
++	  && GET_CODE (XEXP (XEXP (x, 1), 0)) != UNSPEC)
++	return false;
+       /* As we are processing a PLUS, do not unwrap RELOC32 symbols --
+ 	 they are invalid in this context.  */
+       if (m68k_unwrap_symbol (XEXP (x, 1), false) != XEXP (x, 1))
+@@ -5168,6 +5177,20 @@
+   return false;
+ }
+ 
++/* Implement TARGET_MODE_DEPENDENT_ADDRESS_P.  A GOT load is: its slot
++   can only be read whole, as N bytes into it can't be written ("sym+N@GOT"
++   is the slot of sym+N).  Without this, reload put a HImode piece of a
++   GOT load in for a subreg of the pointer it loaded, and the code read
++   the slot's high half.  */
++
++static bool
++m68k_mode_dependent_address_p (const_rtx addr,
++			       addr_space_t as ATTRIBUTE_UNUSED)
++{
++  return (GET_CODE (addr) == PLUS
++	  && XEXP (addr, 0) == pic_offset_table_rtx);
++}
++
+ /* M68K implementation of TARGET_ASM_OUTPUT_DWARF_DTPREL.  */
+ 
+ static void

@@ -1,0 +1,16 @@
+m68k/linux.h forces STRICT_ALIGNMENT to 0 because every m68k Linux CPU with
+an MMU handles misaligned accesses. uClinux also runs on the plain 68000,
+which raises an address error on a misaligned word or long access, so let
+-mstrict-align (on by default for non-ColdFire CPUs) take effect again.
+
+--- a/gcc/config/m68k/uclinux.h
++++ b/gcc/config/m68k/uclinux.h
+@@ -1,3 +1,8 @@
++/* Undo m68k/linux.h: the 68000 needs aligned word and long accesses.  */
++#undef STRICT_ALIGNMENT
++#define STRICT_ALIGNMENT (TARGET_STRICT_ALIGNMENT)
++
++
+ /* Definitions of target machine for GCC.  m68k/ColdFire based uClinux system
+    using ELF objects with special linker post-processing to produce FLAT
+    executables.

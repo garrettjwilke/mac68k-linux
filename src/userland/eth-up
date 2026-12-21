@@ -1,0 +1,26 @@
+#!/bin/sh
+# eth-up: bring up Ethernet (eth0: the Asante EN/SC or DaynaPORT on the SCSI
+# port) with a fixed address, a default route and a name server.
+#
+#   eth-up ADDRESS [ROUTER] [DNS] [NETMASK]
+#
+# ROUTER is ADDRESS with .1 last unless given, DNS the router (most home
+# routers answer DNS), NETMASK 255.255.255.0. For example:
+#   eth-up 192.168.1.250
+#   ping google.com
+
+if [ -z "$1" ]; then
+	echo "usage: eth-up ADDRESS [ROUTER] [DNS] [NETMASK]   (e.g. eth-up 192.168.1.250)"
+	exit 1
+fi
+addr=$1
+gw=${2:-${addr%.*}.1}
+dns=${3:-$gw}
+mask=${4:-255.255.255.0}
+
+ifconfig lo 127.0.0.1 up
+ifconfig eth0 "$addr" netmask "$mask" up || { echo "eth-up: no eth0 (is the SCSI Ethernet adapter on and connected?)"; exit 1; }
+route del default 2>/dev/null
+route add default gw "$gw"
+echo "nameserver $dns" > /tmp/resolv.conf
+echo "eth0: $addr, router $gw, name server $dns"

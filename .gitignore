@@ -1,0 +1,18 @@
+# Build outputs (all compiled binaries, intermediate objects, and disk images)
+build/
+
+# Python virtual environment and caches
+.venv/
+**/__pycache__/
+*.pyc
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Stray build artifacts if ever built manually
+*.o
+*.a
+*.gdb

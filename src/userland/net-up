@@ -1,0 +1,28 @@
+#!/bin/sh
+# net-up: bring up IPv4 over SLIP on the printer port.
+#
+#   net-up [baud] [address] [peer]      (default 9600; 19200 worth a try)
+#
+# The defaults match slirp (and QEMU's user networking): we are 10.0.2.15,
+# the gateway is 10.0.2.2 and it answers DNS at 10.0.2.3. On the other end
+# of the cable, run slirp, or on Linux: slattach -p slip -s 19200 /dev/ttyUSB0
+# then ifconfig sl0 10.0.2.2 pointopoint 10.0.2.15 up (and enable NAT).
+
+baud=${1:-9600}
+addr=${2:-10.0.2.15}
+peer=${3:-10.0.2.2}
+
+ifconfig lo 127.0.0.1 up
+slattach -p slip -s "$baud" /dev/ttyS1 &
+# slattach turns ttyS1 into sl0; wait for it to appear.
+n=0
+while ! ifconfig sl0 >/dev/null 2>&1; do
+	n=$((n + 1))
+	[ $n -gt 100 ] && { echo "net-up: no sl0"; exit 1; }
+	sleep 0.2
+done
+ifconfig sl0 "$addr" pointopoint "$peer" mtu 296 up
+route add default gw "$peer"
+# slirp answers DNS at 10.0.2.3 (eth-up writes this too, its own)
+[ "$peer" = 10.0.2.2 ] && echo "nameserver 10.0.2.3" > /tmp/resolv.conf
+echo "sl0: $addr <-> $peer at $baud baud"

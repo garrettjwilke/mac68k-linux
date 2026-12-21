@@ -1,0 +1,59 @@
+--- a/coreutils/ls.c	2026-11-29 13:47:56
++++ b/coreutils/ls.c	2026-11-29 13:48:09
+@@ -595,12 +595,22 @@
+ 		if (!mode)
+ 			if (lstat(dn->fullname, &statbuf) == 0)
+ 				mode = statbuf.st_mode;
+-		printf(ESC"[%u;%um", bold(mode), fgcolor(mode));
++		{	/* ESC[b;3cm, as printf would (Nugget Linux: faster) */
++			char e[8] = ESC"[0;30m";
++			unsigned c = fgcolor(mode);
++
++			e[2] = '0' + bold(mode);
++			e[5] = '0' + c % 10;
++			if (c / 10 != 3)
++				printf(ESC"[%u;%um", bold(mode), c);
++			else
++				fputs_stdout(e);
++		}
+ 	}
+ #endif
+ 	column += print_name(dn->name);
+ 	if (G_show_color) {
+-		printf(ESC"[m");
++		fputs_stdout(ESC"[m");
+ 	}
+ 
+ 	if (lpath) {
+@@ -686,8 +696,9 @@
+ 			if (i < nfiles) {
+ 				if (column > 0) {
+ 					nexttab -= column;
+-					printf("%*s", nexttab, "");
+ 					column += nexttab;
++					while (nexttab--)	/* (not printf: faster) */
++						putchar(' ');
+ 				}
+ 				nexttab = column + column_width;
+ 				column += display_single(dn[i]);
+@@ -950,6 +961,20 @@
+ 			}
+ 		}
+ 		fullname = concat_path_file(path, entry->d_name);
++		/* Nugget Linux: the type from readdir is all a listing of names
++		 * (and its colors) needs; an lstat a name was most of what ls
++		 * took on the Mac Plus (~5 ms each, ~25 the first time). A
++		 * regular file still needs one for its color (executable?). */
++		if (!(option_mask32 & ~(OPT_C|OPT_a|OPT_1|OPT_x|OPT_A|OPT_d|OPT_Q|OPT_X|OPT_r|OPT_v
++					|OPT_w|OPT_T|OPT_H|OPT_dirs_first|OPT_color))
++		 && entry->d_type != DT_UNKNOWN
++		 && !(entry->d_type == DT_REG && G_show_color)
++		) {
++			cur = xzalloc(sizeof(*cur));
++			cur->fullname = fullname;
++			cur->name = bb_basename(fullname);
++			cur->dn_mode = cur->dn_mode_lstat = DTTOIF(entry->d_type);
++		} else
+ 		cur = my_stat(fullname, bb_basename(fullname), 0);
+ 		if (!cur) {
+ 			free(fullname);

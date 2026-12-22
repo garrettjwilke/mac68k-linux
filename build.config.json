@@ -1,0 +1,34 @@
+{
+  "apps": {
+    "actionguy": true,
+    "appmgr": true,
+    "bricks": true,
+    "bubbles": true,
+    "calculator": true,
+    "chuckapuck": true,
+    "doubles": true,
+    "facets": true,
+    "files": true,
+    "gbemu": true,
+    "landmine": true,
+    "lisaquest": true,
+    "moof": true,
+    "network": true,
+    "nugbook": true,
+    "nugedit": true,
+    "nugirc": true,
+    "nugmon": true,
+    "nugmud": true,
+    "nugsurf": true,
+    "nugterm": true,
+    "nugwiki": true,
+    "raycast": true,
+    "scribble": true,
+    "settings": true,
+    "solitaire": true,
+    "wallpaper": true
+  },
+  "tools": {
+    "nugcc": true
+  }
+}

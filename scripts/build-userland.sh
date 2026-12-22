@@ -147,10 +147,15 @@ RC
 cat > "$R/etc/profile" <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
-export PS1='macplus:\w# '
+export PS1='mac68k-linux [ \W ]: '
 export HISTFILE=/root/.hush_history
+if [ -d /apps/.nugcc/bin ]; then
+	export NUGCC_DIR=/apps/.nugcc
+	export PATH="$NUGCC_DIR/bin:$PATH"
+fi
 [ "$PWD" = "/" ] && cd "$HOME"
 [ -r /root/profile ] && . /root/profile
+[ -r /root/.profile ] && . /root/.profile
 if [ -x /bin/nugdesk ] && [ -f /root/.config/nugdesk/autoboot ] &&
    [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.autoboot ]; then
 	: > /tmp/.autoboot

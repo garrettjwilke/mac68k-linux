@@ -73,6 +73,8 @@ build_app_dir() {
   fi
 }
 
+python3 "$REPO/scripts/config.py" validate
+
 "$REPO/scripts/build-sdk.sh" "$ARCH_TARGET"
 
 if [ -n "$ONLY_APP" ]; then
@@ -82,8 +84,10 @@ if [ -n "$ONLY_APP" ]; then
   fi
   build_app_dir "$REPO/src/apps/$ONLY_APP"
 else
-  for d in "$REPO/src/apps"/*/; do
+  while IFS= read -r app_name; do
+    [ -n "$app_name" ] || continue
+    d="$REPO/src/apps/$app_name"
     [ -d "$d" ] || continue
-    build_app_dir "${d%/}"
-  done
+    build_app_dir "$d"
+  done < <(python3 "$REPO/scripts/config.py" list apps --enabled)
 fi

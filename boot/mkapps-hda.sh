@@ -25,6 +25,14 @@ BUILTINS="${NUGDESK_BUILTINS:-}"
 
 APPS_68K="$REPO/build/apps/68000"
 APPS_020="$REPO/build/apps/68020"
+NUGCC_68K="$REPO/build/tools/nugcc/68000"
+NUGCC_020="$REPO/build/tools/nugcc/68020"
+
+python3 "$REPO/scripts/config.py" validate
+ENABLED_APPS="$(python3 "$REPO/scripts/config.py" enabled-app-outputs)"
+is_app_enabled() {
+  printf '%s\n' "$ENABLED_APPS" | grep -Fxq "$1"
+}
 
 export COPYFILE_DISABLE=1
 
@@ -70,6 +78,7 @@ if [ "$APP_ARCH" = "unified" ]; then
     for f in "$APPS_68K/$sub"/* "$APPS_020/$sub"/*; do
       [ -f "$f" ] || continue
       local name="$(basename "$f")"
+      is_app_enabled "$sub/$name" || continue
       [ -e "$dst/$name" ] && continue
       local b68k="$APPS_68K/$sub/$name"
       local b020="$APPS_020/$sub/$name"
@@ -84,12 +93,64 @@ if [ "$APP_ARCH" = "unified" ]; then
 else
   SRC_DIR="$REPO/build/apps/$APP_ARCH"
   if [ -d "$SRC_DIR/Applications" ]; then
-    cp -f "$SRC_DIR/Applications"/* "$MNT"/ 2>/dev/null || true
+    for f in "$SRC_DIR/Applications"/*; do
+      [ -f "$f" ] || continue
+      local_name="$(basename "$f")"
+      is_app_enabled "Applications/$local_name" || continue
+      cp -f "$f" "$MNT/$local_name"
+    done
   fi
   if [ -d "$SRC_DIR/Games" ]; then
     mkdir -p "$MNT/Games"
-    cp -f "$SRC_DIR/Games"/* "$MNT/Games"/ 2>/dev/null || true
+    for f in "$SRC_DIR/Games"/*; do
+      [ -f "$f" ] || continue
+      local_name="$(basename "$f")"
+      is_app_enabled "Games/$local_name" || continue
+      cp -f "$f" "$MNT/Games/$local_name"
+    done
   fi
+fi
+
+# Pack nugcc toolchain into hidden /.nugcc/ when enabled in build.config.json
+if python3 "$REPO/scripts/config.py" is-enabled tools nugcc; then
+  pack_nugcc() {
+    local dst="$MNT/.nugcc"
+    if [ "$APP_ARCH" = "unified" ]; then
+      local base=""
+      [ -d "$NUGCC_020/bin" ] && base="$NUGCC_020"
+      [ -z "$base" ] && [ -d "$NUGCC_68K/bin" ] && base="$NUGCC_68K"
+      if [ -z "$base" ]; then
+        echo "Warning: tools.nugcc is enabled but build/tools/nugcc/{68000,68020} not found; skipping .nugcc/" >&2
+        return 0
+      fi
+      echo "Packing nugcc into /.nugcc/ (unified) ..."
+      mkdir -p "$dst/bin"
+      for sub in include include-full lib; do
+        [ -d "$base/$sub" ] && cp -R -X "$base/$sub" "$dst/$sub"
+      done
+      for tool in vbccm68k vasmm68k_mot vlink mkbflt nugcc; do
+        local t68k="$NUGCC_68K/bin/$tool"
+        local t020="$NUGCC_020/bin/$tool"
+        [ -f "$t68k" ] || t68k=""
+        [ -f "$t020" ] || t020=""
+        [ -n "$t68k" ] || [ -n "$t020" ] || continue
+        python3 "$SCRIPT_DIR/mkfat.py" "$dst/bin/$tool" "$t68k" "$t020"
+      done
+      [ -f "$dst/bin/nugcc" ] && cp -X "$dst/bin/nugcc" "$dst/bin/cc"
+    else
+      local src="$REPO/build/tools/nugcc/$APP_ARCH"
+      if [ ! -d "$src/bin" ]; then
+        echo "Warning: tools.nugcc is enabled but $src not found; skipping .nugcc/" >&2
+        return 0
+      fi
+      echo "Packing nugcc into /.nugcc/ ($APP_ARCH) ..."
+      cp -R -X "$src" "$dst"
+      # FAT32 does not support POSIX symlinks; copy cc as a regular file
+      rm -f "$dst/bin/cc"
+      [ -f "$dst/bin/nugcc" ] && cp -X "$dst/bin/nugcc" "$dst/bin/cc"
+    fi
+  }
+  pack_nugcc
 fi
 
 # Built-in nugdesk applets as lightweight stubs (only for any not yet extracted)

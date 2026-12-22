@@ -10,3 +10,6 @@
 [submodule "src/apps/nugsurf"]
 	path = src/apps/nugsurf
 	url = https://github.com/garrettjwilke/nugsurf.git
+[submodule "src/tools/nugcc"]
+	path = src/tools/nugcc
+	url = https://github.com/garrettjwilke/nugcc.git

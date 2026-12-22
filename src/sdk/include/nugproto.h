@@ -87,6 +87,7 @@ enum {
 			 * chosen, its id comes back as NE_MENU */
 	NP_RELOAD,	/* flags (NPR_*): ask nugdesk to reload prefs/wallpaper/apps/net */
 	NP_SYSCTL,	/* key, val (NPS_*): live desktop control (volume, saver preview, etc.) */
+	NP_MODAL,	/* on (0/1), dither (0/1): modal lock on this window (+ dither backdrop) */
 };
 
 /* NP_RELOAD flags */

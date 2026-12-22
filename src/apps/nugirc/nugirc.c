@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -73,7 +74,7 @@ static int is_chan(const char *s)
 /* ---- settings ---- */
 
 struct srv {
-	char name[24], host[64], port[6], pass[40], ns[40], join[100];
+	char name[24], host[64], port[6], pass[40], ns[40], join[256];
 };
 
 static struct cfg {
@@ -138,6 +139,7 @@ static struct view *fv;			/* the one in front (last used) */
 
 static char nick[32], net[32] = "", host[64];
 static struct srv conn;			/* the server connected to */
+static int cur_srv = -1;		/* slot in cfg.s[], or -1 */
 static int sock = -1, state;	/* 0 none, 1 connecting, 2 registering, 3 on */
 static int looking, port_to, tries;	/* (state 1, sock the name server's: a lookup) */
 static unsigned short dns_id;
@@ -1081,9 +1083,38 @@ static void failed(void)
 	status_all();
 }
 
-/* ---- the settings, kept as NugPrefs:IRC on the apps disk ---- */
+/* ---- the settings: /root/.config/nugirc/prefs on Home (or NugPrefs:IRC on HFS) ---- */
 
+#define CFG_ROOT	"/root/.config"
+#define CFG_DIR		"/root/.config/nugirc"
+#define CFG_PREFS	"/root/.config/nugirc/prefs"
+#define CFG_TMP		"/root/.config/nugirc/prefs.tmp"
 #define PREFS_TMP	"/tmp/.nugirc"
+
+static int prefs_home_ok(void)
+{
+	struct stat sr, sh;
+
+	return stat("/", &sr) == 0 && stat("/root", &sh) == 0 &&
+	       sr.st_dev != sh.st_dev && access("/root", W_OK) == 0;
+}
+
+static int write_all(int fd, const char *buf, int n)
+{
+	int off = 0;
+
+	while (off < n) {
+		int w = (int)write(fd, buf + off, (size_t)(n - off));
+
+		if (w <= 0) {
+			if (w < 0 && errno == EINTR)
+				continue;
+			return -1;
+		}
+		off += w;
+	}
+	return 0;
+}
 
 static void cfg_defaults(void)
 {
@@ -1108,21 +1139,11 @@ static void val(char *d, int max, const char *v, const char *e)
 	d[n] = 0;
 }
 
-static void prefs_load(void)
+static void prefs_parse(char *b)
 {
-	static char b[4096];
 	char *p, *e, *v;
-	int fd, n = 0, srvs = 0;
+	int srvs = 0;
 
-	unlink(PREFS_TMP);
-	if (nug_disk("c\t@0:NugPrefs:IRC\t" PREFS_TMP, NULL, NULL) < 0)
-		return;
-	if ((fd = open(PREFS_TMP, O_RDONLY)) >= 0) {
-		n = read(fd, b, sizeof(b) - 1);
-		close(fd);
-	}
-	unlink(PREFS_TMP);
-	b[n > 0 ? n : 0] = 0;
 	for (p = b; *p; p = *e ? e + 1 : e) {
 		e = p + strcspn(p, "\r\n");
 		if (!(v = memchr(p, '=', e - p)))
@@ -1168,9 +1189,43 @@ static void prefs_load(void)
 	}
 }
 
+static void prefs_save(void);
+
+static void prefs_load(void)
+{
+	static char b[8192];
+	int fd, n = 0;
+
+	if (prefs_home_ok()) {
+		fd = open(CFG_PREFS, O_RDONLY);
+		if (fd >= 0) {
+			n = (int)read(fd, b, sizeof(b) - 1);
+			close(fd);
+			b[n > 0 ? n : 0] = 0;
+			if (n > 0)
+				prefs_parse(b);
+			return;
+		}
+	}
+	unlink(PREFS_TMP);
+	if (nug_disk("c\t@0:NugPrefs:IRC\t" PREFS_TMP, NULL, NULL) < 0)
+		return;
+	if ((fd = open(PREFS_TMP, O_RDONLY)) >= 0) {
+		n = (int)read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	unlink(PREFS_TMP);
+	b[n > 0 ? n : 0] = 0;
+	if (n > 0) {
+		prefs_parse(b);
+		if (prefs_home_ok())
+			prefs_save();		/* (migrated from HFS NugPrefs) */
+	}
+}
+
 static void prefs_save(void)
 {
-	static char b[4096];
+	static char b[8192];
 	int fd, l, i;
 
 	l = snprintf(b, sizeof(b), "nick=%s\nalt=%s\nreal=%s\nquit=%s\nserver=%s\ncustom=%s\n"
@@ -1186,10 +1241,32 @@ static void prefs_save(void)
 	}
 	if (l > (int)sizeof(b))
 		l = sizeof(b);
+	if (prefs_home_ok()) {
+		mkdir(CFG_ROOT, 0755);
+		mkdir(CFG_DIR, 0755);
+		fd = open(CFG_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (fd >= 0) {
+			int ok = write_all(fd, b, l) == 0;
+
+			if (ok)
+				fsync(fd);
+			close(fd);
+			if (ok && rename(CFG_TMP, CFG_PREFS) == 0)
+				return;
+			unlink(CFG_TMP);
+		}
+		fd = open(CFG_PREFS, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (fd >= 0) {
+			if (write_all(fd, b, l) == 0)
+				fsync(fd);
+			close(fd);
+		}
+		return;
+	}
 	fd = open(PREFS_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (fd < 0)
 		return;
-	l = write(fd, b, l) == l;
+	l = write_all(fd, b, l) == 0;
 	close(fd);
 	if (l) {
 		/* (the folder, made if it isn't there; the old one out; the new in) */
@@ -1199,6 +1276,159 @@ static void prefs_save(void)
 		nug_disk("f\t@0", NULL, NULL);		/* (written out) */
 	}
 	unlink(PREFS_TMP);
+}
+
+static int srv_port(const struct srv *S)
+{
+	int p = atoi(S->port);
+
+	return p > 0 ? p : 6667;
+}
+
+static int srv_find_match(const char *h, int port)
+{
+	int i;
+
+	if (!h || !h[0])
+		return -1;
+	for (i = 0; i < NSRV; i++)
+		if (cfg.s[i].host[0] && !strcasecmp(cfg.s[i].host, h) &&
+		    (port <= 0 || srv_port(&cfg.s[i]) == port))
+			return i;
+	return -1;
+}
+
+static int srv_find_cur(void)
+{
+	if (cur_srv >= 0 && cur_srv < NSRV && cfg.s[cur_srv].host[0] &&
+	    !strcasecmp(cfg.s[cur_srv].host, conn.host) &&
+	    srv_port(&cfg.s[cur_srv]) == srv_port(&conn))
+		return cur_srv;
+	cur_srv = srv_find_match(conn.host, srv_port(&conn));
+	return cur_srv;
+}
+
+/* ensure server (h, port, pass) is in cfg.s[], returning its slot or -1 if full */
+static int srv_remember(const char *h, const char *port_s, const char *pass)
+{
+	int p = port_s && atoi(port_s) > 0 ? atoi(port_s) : 6667;
+	int i = srv_find_match(h, p), changed = 0;
+
+	if (i >= 0) {
+		if (pass && pass[0] && strcmp(cfg.s[i].pass, pass)) {
+			snprintf(cfg.s[i].pass, sizeof(cfg.s[i].pass), "%s", pass);
+			changed = 1;
+		}
+		if (changed)
+			prefs_save();
+		return i;
+	}
+	for (i = 0; i < NSRV; i++)
+		if (!cfg.s[i].host[0] && !cfg.s[i].name[0]) {
+			memset(&cfg.s[i], 0, sizeof(cfg.s[i]));
+			snprintf(cfg.s[i].name, sizeof(cfg.s[i].name), "%s", h);
+			snprintf(cfg.s[i].host, sizeof(cfg.s[i].host), "%s", h);
+			snprintf(cfg.s[i].port, sizeof(cfg.s[i].port), "%d", p);
+			if (pass && pass[0])
+				snprintf(cfg.s[i].pass, sizeof(cfg.s[i].pass), "%s", pass);
+			serv_menu();
+			prefs_save();
+			return i;
+		}
+	return -1;
+}
+
+static int join_has(const char *list, const char *ch)
+{
+	size_t cl = strlen(ch);
+	const char *p = list;
+
+	while (*p) {
+		size_t n;
+
+		p += strspn(p, " ,");
+		n = strcspn(p, " ,");
+		if (n == cl && !strncasecmp(p, ch, n))
+			return 1;
+		if (cl > 1 && is_chan(ch) && !is_chan(p) && n == cl - 1 &&
+		    !strncasecmp(p, ch + 1, n))
+			return 1;
+		p += n;
+	}
+	return 0;
+}
+
+static int join_add(char *list, size_t max, const char *ch)
+{
+	size_t len, cl;
+
+	if (!is_chan(ch) || join_has(list, ch))
+		return 0;
+	len = strlen(list);
+	cl = strlen(ch);
+	if (len + (len ? 1 : 0) + cl + 1 > max)
+		return 0;
+	if (len)
+		list[len++] = ' ';
+	memcpy(list + len, ch, cl + 1);
+	return 1;
+}
+
+static int join_del(char *list, const char *ch)
+{
+	char out[256];
+	size_t cl = strlen(ch), k = 0;
+	const char *p = list;
+	int removed = 0;
+
+	out[0] = 0;
+	while (*p) {
+		size_t n;
+
+		p += strspn(p, " ,");
+		n = strcspn(p, " ,");
+		if (!n)
+			break;
+		if ((n == cl && !strncasecmp(p, ch, n)) ||
+		    (cl > 1 && is_chan(ch) && !is_chan(p) && n == cl - 1 &&
+		     !strncasecmp(p, ch + 1, n))) {
+			removed = 1;
+		} else if (k + (k ? 1 : 0) + n + 1 < sizeof(out)) {
+			if (k)
+				out[k++] = ' ';
+			memcpy(out + k, p, n);
+			k += n;
+			out[k] = 0;
+		}
+		p += n;
+	}
+	if (removed)
+		snprintf(list, sizeof(conn.join), "%s", out);
+	return removed;
+}
+
+static void chan_remember(const char *ch)
+{
+	int si;
+
+	if (!is_chan(ch))
+		return;
+	join_add(conn.join, sizeof(conn.join), ch);
+	si = srv_find_cur();
+	if (si >= 0 && join_add(cfg.s[si].join, sizeof(cfg.s[si].join), ch))
+		prefs_save();
+}
+
+static void chan_forget(const char *ch)
+{
+	int si;
+
+	if (!is_chan(ch))
+		return;
+	join_del(conn.join, ch);
+	si = srv_find_cur();
+	if (si >= 0 && join_del(cfg.s[si].join, ch))
+		prefs_save();
 }
 
 static const char *want_nick(void)
@@ -1339,6 +1569,10 @@ static void connect_to(const struct srv *S, const char *keep)
 		prefs_save();
 	}
 	conn = *S;
+	if (S >= cfg.s && S < cfg.s + NSRV)
+		cur_srv = (int)(S - cfg.s);
+	else
+		cur_srv = srv_find_match(S->host, srv_port(S));
 	snprintf(net, sizeof(net), "%s", S->name[0] ? S->name : S->host);
 	snprintf(host, sizeof(host), "%s", S->host);
 	port_to = atoi(S->port) > 0 ? atoi(S->port) : 6667;
@@ -1375,26 +1609,54 @@ static void connect_to(const struct srv *S, const char *keep)
 	status_all();
 }
 
-/* "Name", or "host[:port]": one of the menu's, or that host */
+/* "Name", or "host[:port] [pass]": one of the menu's, or that host */
 static void server_named(const char *s)
 {
 	struct srv S;
-	char *c;
-	int i;
+	char h[64], port_s[6], pass[40], *c;
+	int i, port = 0;
 
 	for (i = 0; i < NSRV; i++)
 		if (cfg.s[i].host[0] && (!strcasecmp(s, cfg.s[i].name) || !strcasecmp(s, cfg.s[i].host))) {
 			connect_to(&cfg.s[i], cfg.s[i].name[0] ? cfg.s[i].name : cfg.s[i].host);
 			return;
 		}
-	memset(&S, 0, sizeof(S));
-	snprintf(S.host, sizeof(S.host), "%s", s);
-	strcpy(S.port, "6667");
-	if ((c = strchr(S.host, ':')) || (c = strchr(S.host, ' '))) {
-		*c = 0;
-		if (atoi(c + 1) > 0)
-			snprintf(S.port, sizeof(S.port), "%d", atoi(c + 1));
+	h[0] = port_s[0] = pass[0] = 0;
+	snprintf(h, sizeof(h), "%s", s);
+	if ((c = strchr(h, ' '))) {
+		*c++ = 0;
+		while (*c == ' ')
+			c++;
+		if (atoi(c) > 0) {
+			char *p2 = strchr(c, ' ');
+
+			if (p2) {
+				*p2++ = 0;
+				while (*p2 == ' ')
+					p2++;
+				snprintf(pass, sizeof(pass), "%s", p2);
+			}
+			port = atoi(c);
+			snprintf(port_s, sizeof(port_s), "%d", port);
+		} else if (*c)
+			snprintf(pass, sizeof(pass), "%s", c);
 	}
+	if ((c = strchr(h, ':'))) {
+		*c++ = 0;
+		if (atoi(c) > 0) {
+			port = atoi(c);
+			snprintf(port_s, sizeof(port_s), "%d", port);
+		}
+	}
+	i = srv_remember(h, port_s, pass);
+	if (i >= 0) {
+		connect_to(&cfg.s[i], cfg.s[i].name[0] ? cfg.s[i].name : cfg.s[i].host);
+		return;
+	}
+	memset(&S, 0, sizeof(S));
+	snprintf(S.host, sizeof(S.host), "%s", h);
+	snprintf(S.port, sizeof(S.port), "%d", port > 0 ? port : 6667);
+	snprintf(S.pass, sizeof(S.pass), "%s", pass);
 	connect_to(&S, s);
 }
 
@@ -1446,23 +1708,24 @@ static void b64(const unsigned char *s, int n, char *o)
 /* the channels to join: the server's, and those open (connected again) */
 static void do_joins(void)
 {
-	char j[400], *p;
+	char j[450], *p;
 	int i, k = 0;
 
+	j[0] = 0;
 	join_at = 0;
-	for (p = conn.join; *p && k < 300; ) {
+	for (p = conn.join; *p && k < 420; ) {
 		int n;
 
 		p += strspn(p, " ,");
 		n = strcspn(p, " ,");
-		if (n && k + n + 2 < 300)
+		if (n && k + n + 2 < 420)
 			k += snprintf(j + k, sizeof(j) - k, "%s%s%.*s", k ? "," : "",
 				      is_chan(p) ? "" : "#", n, p);
 		p += n;
 	}
 	for (i = 1; i < nbufs; i++)
-		if (is_chan(bufs[i].name) && k + strlen(bufs[i].name) + 2 < 300 &&
-		    !strcasestr(j, bufs[i].name))
+		if (is_chan(bufs[i].name) && k + (int)strlen(bufs[i].name) + 2 < 420 &&
+		    !join_has(j, bufs[i].name))
 			k += snprintf(j + k, sizeof(j) - k, "%s%s", k ? "," : "", bufs[i].name);
 	if (k)
 		send_line("JOIN %s", j);
@@ -2159,6 +2422,12 @@ static void st_done(int id)
 				snprintf(ed.s[i].name, sizeof(ed.s[i].name), "%s", ed.s[i].host);
 		i = ed.users != cfg.users || ed.stamps != cfg.stamps;
 		cfg = ed;
+		if (state > 0 && conn.host[0]) {
+			int si = srv_find_cur();
+
+			if (si >= 0)
+				conn = cfg.s[si];
+		}
 		serv_menu();
 		chan_menu();
 		if (i) {			/* (the windows laid out again) */
@@ -2272,6 +2541,7 @@ static void cu_done(int id)
 	if (id == B_CONNECT && cu_host[0]) {
 		struct srv S;
 		char keep[80];
+		int si;
 
 		memset(&S, 0, sizeof(S));
 		snprintf(S.host, sizeof(S.host), "%s", cu_host);
@@ -2279,9 +2549,13 @@ static void cu_done(int id)
 		snprintf(S.pass, sizeof(S.pass), "%s", cu_pass);
 		snprintf(keep, sizeof(keep), atoi(S.port) == 6667 ? "%s" : "%s:%s", S.host, S.port);
 		snprintf(custom, sizeof(custom), "%s", keep);
+		si = srv_remember(S.host, S.port, S.pass);
 		form_close(&fc);
 		again_n = 0;
-		connect_to(&S, keep);
+		if (si >= 0)
+			connect_to(&cfg.s[si], cfg.s[si].name[0] ? cfg.s[si].name : cfg.s[si].host);
+		else
+			connect_to(&S, keep);
 		return;
 	}
 	form_close(&fc);
@@ -2482,14 +2756,21 @@ static void got_line(char *l)
 			add(b, "--> %s has joined %s", who, p[0]);
 		mem_add(&bufs[b], who);
 		users_changed(b);
-		if (me && !shown_anywhere(b))
-			switch_to(fv, b);
+		if (me) {
+			chan_remember(p[0]);
+			if (!shown_anywhere(b))
+				switch_to(fv, b);
+		}
 		return;
 	}
 	if (!strcmp(cmd, "PART") && np >= 1) {
+		int me = !strcasecmp(who, nick);
+
 		b = find_buf(p[0]);
-		if (b > 0 && !strcasecmp(who, nick)) {
-			close_buf(b);
+		if (me) {
+			chan_forget(p[0]);
+			if (b > 0)
+				close_buf(b);
 			return;
 		}
 		if (b > 0) {
@@ -2769,8 +3050,10 @@ static void command(struct view *v, char *s)
 		else
 			close_buf(v->cur);
 	} else if (!strcasecmp(s, "close")) {
-		if (v->cur > 0 && is_chan(to))
+		if (v->cur > 0 && is_chan(to)) {
+			chan_forget(to);
 			send_line("PART %s", to);
+		}
 		close_buf(v->cur);
 	} else if (!strcasecmp(s, "msg") || !strcasecmp(s, "query")) {
 		char *t = strchr(arg, ' ');
@@ -2787,8 +3070,45 @@ static void command(struct view *v, char *s)
 			add(b, "<%s> %s", nick, t);
 		}
 	} else if (!strcasecmp(s, "ns") || !strcasecmp(s, "cs")) {
-		if (*arg)
+		if (*arg) {
+			if (s[0] == 'n' || s[0] == 'N') {
+				const char *p = arg;
+
+				if (!strncasecmp(p, "identify ", 9))
+					p += 9;
+				else if (!strncasecmp(p, "id ", 3))
+					p += 3;
+				else
+					p = NULL;
+				if (p) {
+					const char *pw, *sp;
+
+					while (*p == ' ')
+						p++;
+					sp = strchr(p, ' ');
+					if (sp) {
+						while (*sp == ' ')
+							sp++;
+						pw = *sp ? sp : p;
+					} else
+						pw = p;
+					if (*pw) {
+						int si = srv_find_cur();
+						size_t n = strcspn(pw, " \t\r\n");
+
+						if (n >= sizeof(conn.ns))
+							n = sizeof(conn.ns) - 1;
+						memcpy(conn.ns, pw, n);
+						conn.ns[n] = 0;
+						if (si >= 0 && strcmp(cfg.s[si].ns, conn.ns)) {
+							snprintf(cfg.s[si].ns, sizeof(cfg.s[si].ns), "%s", conn.ns);
+							prefs_save();
+						}
+					}
+				}
+			}
 			send_line("PRIVMSG %s :%s", s[0] == 'n' || s[0] == 'N' ? "NickServ" : "ChanServ", arg);
+		}
 	} else if (!strcasecmp(s, "me")) {
 		if (v->cur > 0) {
 			send_line("PRIVMSG %s :\001ACTION %s\001", to, arg);
@@ -3079,8 +3399,10 @@ static int handle(struct nug_event *e)
 	case NUG_MENU:
 		v = fv;
 		if (e->x >= ID_SERV && e->x < ID_SERV + NSRV) {
+			struct srv *S = &cfg.s[e->x - ID_SERV];
+
 			again_n = 0;
-			connect_to(&cfg.s[e->x - ID_SERV], cfg.s[e->x - ID_SERV].name);
+			connect_to(S, S->name[0] ? S->name : S->host);
 		} else if (e->x == ID_CUSTOM)
 			custom_open();
 		else if (e->x == ID_EDITSRV)

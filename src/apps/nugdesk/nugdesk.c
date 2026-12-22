@@ -2100,7 +2100,8 @@ static int app_icon(const char *name)
 #define MAXWIN		10
 
 enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
-       WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256, WF_MAX_NOTITLE = 512 };
+       WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256, WF_MAX_NOTITLE = 512,
+       WF_DITHER = 1024 };
 /* ASKCLOSE: an app's window that its close box (or Option-W) only asks to
  * close (NE_CLOSED, 1): the app closes it, or not (NugEdit's "Save changes?") */
 /* LIVEALL: its live tile's all its own (no label); OWNGROW: it can be
@@ -3975,9 +3976,19 @@ static void repaint_draw(struct rect r)
 	}
 	if (dock_edit)
 		dither_over(r, dock_ui_rect());
+	else {
+		struct win *mw = modal();
+
+		if (mw && (mw->flags & WF_DITHER))
+			dither_over(r, w_outer(mw));
+	}
 	if (dock_visible() || dock_edit) {
-		clip = r_and(r, dock_ui_rect());
-		dock_draw();
+		struct win *mw = modal();
+
+		if (dock_edit || !mw || !(mw->flags & WF_DITHER)) {
+			clip = r_and(r, dock_ui_rect());
+			dock_draw();
+		}
 	}
 	clip = old;
 }
@@ -4112,6 +4123,7 @@ static void win_remove(struct win *w)
 static void win_close(struct win *w)
 {
 	struct rect r = w->tile ? R(0, 0, 0, 0) : w_outer(w);
+	int was_dither = (w->flags & WF_DITHER) != 0;
 	int i = win_index(w);
 
 	if (i == nwins)
@@ -4121,7 +4133,9 @@ static void win_close(struct win *w)
 	if (w->ops->close)
 		w->ops->close(w);
 	dock_changed();
-	if (!r_empty(r))
+	if (was_dither)
+		repaint(R(0, 0, SW, SH));
+	else if (!r_empty(r))
 		repaint(r);
 	if (front())
 		repaint(w_title(front()));
@@ -23679,6 +23693,40 @@ again:
 					saver_start_preview(v, saver_cfg[v]);
 			} else if (k == NPS_RESET_NUGLAUNCH) {
 				nuglaunch_reset();
+			}
+			break;
+		}
+		case NP_MODAL: {
+			int on = len >= 6 ? fld(m, 0) : 0;
+			int dith = len >= 8 ? fld(m, 1) : 0;
+
+			app_flush(c, 1);
+			if (w) {
+				if (on) {
+					w->tile = 0;
+					w->shaded = 0;
+					w->flags |= WF_MODAL | (dith ? WF_DITHER : 0);
+					if (front() != w) {
+						int idx = win_index(w);
+
+						if (idx < nwins) {
+							memmove(wins + idx, wins + idx + 1,
+								(nwins - idx - 1) * sizeof(wins[0]));
+							wins[nwins - 1] = w;
+						}
+					}
+					if (dith) {
+						dock_shown = 0;
+						dock_hot = -1;
+					}
+					repaint(R(0, 0, SW, SH));
+				} else {
+					int was = (w->flags & WF_DITHER) != 0;
+
+					w->flags &= ~(WF_MODAL | WF_DITHER);
+					if (was)
+						repaint(R(0, 0, SW, SH));
+				}
 			}
 			break;
 		}

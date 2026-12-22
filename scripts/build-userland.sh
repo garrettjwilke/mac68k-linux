@@ -43,7 +43,7 @@ if [ -z "${FORCE_USERLAND:-}" ] && [ -f "$ROMFS" ] && [ -f "$STAMP" ] &&
    [ "$(cat "$STAMP")" = "$WANT_FLAGS" ] &&
    [ ! "$REPO/scripts/build-userland.sh" -nt "$ROMFS" ] &&
    [ ! "$REPO/boot/asciilogo.txt" -nt "$ROMFS" ] &&
-   [ -z "$(find "$U" "$REPO/src/apps/nugdesk" "$REPO/src/sdk" "$REPO/build/sdk/include" \
+   [ -z "$(find "$U" "$REPO/src/apps/nugdesk" "$REPO/src/apps/nugxfer" "$REPO/src/sdk" "$REPO/build/sdk/include" \
                 "$REPO/build/wallpapers" -type f -newer "$ROMFS" -print -quit 2>/dev/null)" ]; then
   printf 'rootfs [%s]: up to date (romfs %d bytes)\n' "$ARCH" "$(stat -c %s "$ROMFS")"
   exit 0
@@ -107,6 +107,10 @@ rm -f "$R/bin/fetch.gdb" && $FLTHDR -s 4096 "$R/bin/fetch" >/dev/null
 
 ${CROSS}gcc $COMMON_CC -o "$R/bin/sntp" "$U/sntp.c"
 rm -f "$R/bin/sntp.gdb" && $FLTHDR -s 4096 "$R/bin/sntp" >/dev/null
+
+${CROSS}gcc $COMMON_CC -I"$REPO/src/apps/nugxfer" -o "$R/bin/nugxfer" \
+  "$U/nugxfer_cli.c" "$REPO/src/apps/nugxfer/xfer_proto.c"
+rm -f "$R/bin/nugxfer.gdb" && $FLTHDR -s 4096 "$R/bin/nugxfer" >/dev/null
 
 if [ -n "$RADIUS" ]; then
   ${CROSS}gcc --sysroot="$SYSROOT" -O2 -m68020 -m68881 -msep-data -fno-common \

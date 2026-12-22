@@ -171,6 +171,12 @@ enum {
 };
 void nug_sysctl(int key, int val);
 
+/* Lock the desktop exclusively to win (blocking other windows, menus, dock,
+ * and global hotkeys). When dither != 0, draws the dock-edit dither pattern
+ * over the rest of the screen so the user sees the OS is locked. Automatically
+ * released if win is closed or the app exits. */
+void nug_modal(int win, int on, int dither);
+
 /*
  * Draw only inside x0, y0 to x1, y1 of win until nug_clip_off(): fills,
  * frames, text, bitmaps and scrolls are clipped to the box, both here and

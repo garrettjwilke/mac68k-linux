@@ -17,7 +17,7 @@
 #include "nugapp.h"
 
 #define NW_W	300
-#define NW_H	206
+#define NW_H	226
 #define NBTN_W	78
 #define NBTN_H	20
 #define NBTN_Y	(NW_H - 30)
@@ -28,6 +28,7 @@ enum { F_ADDR = 0, F_ROUTER = 1, F_DNS = 2, NF = 3 };
 static int win;
 static int conn_type = ETH;
 static int slip_speed = 9600;
+static int auto_conn = 1;
 static char fld_buf[2][NF][20];
 static int focus_f = 0;
 static char status_msg[64] = "Not connected.";
@@ -68,6 +69,8 @@ static void load_prefs(void)
 		if (*e) *e++ = 0;
 		if (!strcmp(l, "type=slip")) conn_type = SLIP;
 		else if (!strcmp(l, "type=ethernet")) conn_type = ETH;
+		else if (!strcmp(l, "autoconnect=0")) auto_conn = 0;
+		else if (!strcmp(l, "autoconnect=1")) auto_conn = 1;
 		else if (!strncmp(l, "slip.speed=", 11))
 			slip_speed = !strcmp(l + 11, "19200") ? 19200 : 9600;
 		for (t = 0; t < 2; t++)
@@ -89,6 +92,7 @@ static void save_prefs(void)
 	mkdir("/root/.config", 0755);
 	mkdir("/root/.config/nugdesk", 0755);
 	p += strlen(strcpy(p, conn_type == SLIP ? "type=slip\n" : "type=ethernet\n"));
+	p += strlen(strcpy(p, auto_conn ? "autoconnect=1\n" : "autoconnect=0\n"));
 	p += strlen(strcpy(p, "eth.address=")); p += strlen(strcpy(p, fld_buf[ETH][F_ADDR])); *p++ = '\n';
 	p += strlen(strcpy(p, "eth.router="));  p += strlen(strcpy(p, fld_buf[ETH][F_ROUTER])); *p++ = '\n';
 	p += strlen(strcpy(p, "eth.dns="));     p += strlen(strcpy(p, fld_buf[ETH][F_DNS])); *p++ = '\n';
@@ -210,8 +214,17 @@ static void draw(void)
 			nug_fill(win, cx, y + 2, cx + 1, y + 17, NUG_BLACK);
 		}
 	}
-	nug_fill(win, 12, 134, NW_W - 12, 135, NUG_BLACK);
-	nug_text(win, 16, 144, NUG_SYSTEM, NUG_TEXT_BLACK, status_msg, strlen(status_msg));
+	nug_frame(win, 16, 130, 27, 141);
+	if (auto_conn) {
+		int k;
+		for (k = 0; k < 9; k++) {
+			nug_fill(win, 17 + k, 131 + k, 18 + k, 132 + k, NUG_BLACK);
+			nug_fill(win, 25 - k, 131 + k, 26 - k, 132 + k, NUG_BLACK);
+		}
+	}
+	nug_text(win, 34, 129, NUG_SYSTEM, NUG_TEXT_BLACK, "Auto-connect on boot", 20);
+	nug_fill(win, 12, 152, NW_W - 12, 153, NUG_BLACK);
+	nug_text(win, 16, 162, NUG_SYSTEM, NUG_TEXT_BLACK, status_msg, strlen(status_msg));
 	for (i = 0; i < 3; i++)
 		draw_btn(bx[i], NBTN_Y, NBTN_W, NBTN_H, blab[i], i == 2);
 	nug_show();
@@ -256,6 +269,11 @@ int main(void)
 					draw();
 					break;
 				}
+			}
+			if (e.y >= 126 && e.y <= 145 && e.x >= 12 && e.x <= 240) {
+				auto_conn = !auto_conn;
+				draw();
+				continue;
 			}
 			if (e.y >= NBTN_Y && e.y <= NBTN_Y + NBTN_H) {
 				if (e.x >= bx[0] && e.x <= bx[0] + NBTN_W) { save_prefs(); draw(); }

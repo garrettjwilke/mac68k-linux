@@ -98,6 +98,48 @@ static void touch(const char *path)
 		close(fd);
 }
 
+#ifdef NET_MOUNTS
+static void net_autoconnect(void)
+{
+	char buf[512], *l, *e;
+	int fd, n, autoconn = 1, is_slip = 0;
+	char e_addr[20] = "192.168.1.250", e_gw[20] = "192.168.1.1", e_dns[20] = "1.1.1.1";
+	char s_addr[20] = "10.0.2.15", s_peer[20] = "10.0.2.2", s_dns[20] = "1.1.1.1";
+
+	fd = open("/root/.config/nugdesk/network", O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n > 0) {
+			buf[n] = 0;
+			for (l = buf; *l; l = e) {
+				e = l + strcspn(l, "\r\n");
+				if (*e) *e++ = 0;
+				if (!strcmp(l, "autoconnect=0")) autoconn = 0;
+				else if (!strcmp(l, "autoconnect=1")) autoconn = 1;
+				else if (!strcmp(l, "type=slip")) is_slip = 1;
+				else if (!strcmp(l, "type=ethernet")) is_slip = 0;
+				else if (!strncmp(l, "eth.address=", 12)) { strncpy(e_addr, l + 12, 15); e_addr[15] = 0; }
+				else if (!strncmp(l, "eth.router=", 11))  { strncpy(e_gw, l + 11, 15); e_gw[15] = 0; }
+				else if (!strncmp(l, "eth.dns=", 8))      { strncpy(e_dns, l + 8, 15); e_dns[15] = 0; }
+				else if (!strncmp(l, "slip.address=", 13)){ strncpy(s_addr, l + 13, 15); s_addr[15] = 0; }
+				else if (!strncmp(l, "slip.peer=", 10))   { strncpy(s_peer, l + 10, 15); s_peer[15] = 0; }
+				else if (!strncmp(l, "slip.dns=", 9))     { strncpy(s_dns, l + 9, 15); s_dns[15] = 0; }
+			}
+		}
+	}
+	if (!autoconn)
+		return;
+	if (!is_slip && access("/bin/eth-up", X_OK) == 0) {
+		char *const av[] = { "/bin/eth-up", e_addr, e_gw, e_dns, 0 };
+		start("/bin/eth-up", av, 0, 0, 0);
+	} else if (is_slip && access("/bin/net-up", X_OK) == 0) {
+		char *const av[] = { "/bin/net-up", s_addr, s_peer, s_dns, 0 };
+		start("/bin/net-up", av, 0, 0, 0);
+	}
+}
+#endif
+
 int main(void)
 {
 	static char *const rc[] = { "sh", "/etc/rc", 0 };
@@ -136,6 +178,7 @@ int main(void)
 	mkdir("/root/nugwiki", 0755);
 	mount("scsi3", "/root/nugwiki", "macfat", MS_RDONLY, 0);
 #endif
+	net_autoconnect();
 #endif
 
 	/* which of them this machine has (the Lisa: no serial port) */

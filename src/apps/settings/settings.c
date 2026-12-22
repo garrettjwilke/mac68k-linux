@@ -3,11 +3,17 @@
  * Mouse, Dock, Desktop) with Cancel / OK staging.
  * Standalone NugDesk SDK app (nugapp.h), matching NugDesk's original sidebar UI.
  */
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "nugapp.h"
@@ -63,10 +69,14 @@
 #define NALERT		6
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
-enum { PG_TIME, PG_SOUND, PG_SAVER, PG_MOUSE, PG_DOCK, PG_DESK, NPG };
-enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW, H_NLRESET };
+enum { PG_TIME, PG_SOUND, PG_SAVER, PG_MOUSE, PG_DOCK, PG_NET, PG_DESK, NPG };
+enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW, H_NLRESET,
+       H_NET_CONN, H_NET_DISC };
 enum { SH_PAGE, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED, SH_AUTOBOOT,
-       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_DOCKMOD };
+       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_DOCKMOD,
+       SH_NETTYPE, SH_NETSPD, SH_NETAUTO };
+enum { NW_ETH = 0, NW_SLIP = 1 };
+enum { NWF_ADDR = 0, NWF_ROUTER = 1, NWF_DNS = 2, NWF_N = 3 };
 enum { NF_WAIT = 0, NF_PARAM = 1 };
 enum { DBL_MAX = 0, DBL_MIN = 1, DBL_SHADE = 2 };
 enum { DOCK_MOD_NONE = 0, DOCK_MOD_CMD, DOCK_MOD_OPT, DOCK_MOD_SHIFT };
@@ -117,6 +127,10 @@ static int wait_pick = 5, saver_kind_pick = 0, mouse_pick = 1;
 static int autoboot_pick = 0;
 static int cfg_pick[NSAVER][SAVER_MAX_PAR];
 static int dock_auto_pick = 1, dock_peek_pick = 1, dock_mod_pick = 0, dbl_pick = DBL_SHADE;
+static int net_type_pick = NW_ETH, net_speed_pick = 9600, net_auto_pick = 1;
+static char net_fld[2][NWF_N][20];
+static int net_focus = 0;
+static char net_status[64] = "Not connected.";
 static char msg[64] = "";
 
 static struct st_hit hits[ST_MAX_HITS];
@@ -130,6 +144,7 @@ static const char *page_name(int i)
 	case PG_SAVER: return "Screensaver";
 	case PG_MOUSE: return "Mouse";
 	case PG_DOCK: return "Dock";
+	case PG_NET: return "Network";
 	default: return "Desktop";
 	}
 }
@@ -291,6 +306,116 @@ static int set_local(long t)
 	return r;
 }
 
+static void check_net_live(void)
+{
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	const char *ifs[2] = { "eth0", "sl0" };
+	int i;
+
+	strcpy(net_status, "Not connected.");
+	if (s < 0)
+		return;
+	for (i = 0; i < 2; i++) {
+		struct ifreq ifr;
+		memset(&ifr, 0, sizeof(ifr));
+		strcpy(ifr.ifr_name, ifs[i]);
+		if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags & IFF_UP)) {
+			if (ioctl(s, SIOCGIFADDR, &ifr) == 0) {
+				struct sockaddr_in *sa = (struct sockaddr_in *)&ifr.ifr_addr;
+				char *ip = inet_ntoa(sa->sin_addr);
+				strcpy(net_status, i == 0 ? "Ethernet up: " : "SLIP up: ");
+				strncat(net_status, ip, sizeof(net_status) - strlen(net_status) - 1);
+				break;
+			}
+		}
+	}
+	close(s);
+}
+
+static void run_net_cmd(const char *prog, const char *a1, const char *a2, const char *a3)
+{
+	pid_t pid = vfork();
+	if (pid == 0) {
+		execl(prog, prog, a1, a2, a3, (char *)0);
+		_exit(127);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
+static void load_net_prefs(void)
+{
+	static const char *const key[2][NWF_N] = {
+		{ "eth.address=", "eth.router=", "eth.dns=" },
+		{ "slip.address=", "slip.peer=", "slip.dns=" }
+	};
+	char buf[512], *l, *e;
+	int fd = open("/root/.config/nugdesk/network", O_RDONLY), n, t, i;
+
+	strcpy(net_fld[NW_ETH][NWF_ADDR], "192.168.1.250");
+	strcpy(net_fld[NW_ETH][NWF_ROUTER], "192.168.1.1");
+	strcpy(net_fld[NW_ETH][NWF_DNS], "1.1.1.1");
+	strcpy(net_fld[NW_SLIP][NWF_ADDR], "10.0.2.15");
+	strcpy(net_fld[NW_SLIP][NWF_ROUTER], "10.0.2.2");
+	strcpy(net_fld[NW_SLIP][NWF_DNS], "1.1.1.1");
+	net_auto_pick = 1;
+	if (fd < 0) {
+		check_net_live();
+		return;
+	}
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n > 0) {
+		buf[n] = 0;
+		for (l = buf; *l; l = e) {
+			e = l + strcspn(l, "\r\n");
+			if (*e) *e++ = 0;
+			if (!strcmp(l, "type=slip")) net_type_pick = NW_SLIP;
+			else if (!strcmp(l, "type=ethernet")) net_type_pick = NW_ETH;
+			else if (!strcmp(l, "autoconnect=0")) net_auto_pick = 0;
+			else if (!strcmp(l, "autoconnect=1")) net_auto_pick = 1;
+			else if (!strncmp(l, "slip.speed=", 11))
+				net_speed_pick = !strcmp(l + 11, "19200") ? 19200 : 9600;
+			for (t = 0; t < 2; t++)
+				for (i = 0; i < NWF_N; i++) {
+					int kl = strlen(key[t][i]);
+					if (!strncmp(l, key[t][i], kl)) {
+						strncpy(net_fld[t][i], l + kl, 15);
+						net_fld[t][i][15] = 0;
+					}
+				}
+		}
+	}
+	check_net_live();
+}
+
+static void put_kv_str(char **pp, const char *k, const char *v);
+static void put_kv_int(char **pp, const char *k, int v);
+
+static void save_net_prefs(void)
+{
+	char out[512], *p = out;
+	int fd;
+
+	mkdir("/root/.config", 0755);
+	mkdir("/root/.config/nugdesk", 0755);
+	put_kv_str(&p, "type=", net_type_pick == NW_SLIP ? "slip" : "ethernet");
+	put_kv_int(&p, "autoconnect=", net_auto_pick ? 1 : 0);
+	put_kv_str(&p, "eth.address=", net_fld[NW_ETH][NWF_ADDR]);
+	put_kv_str(&p, "eth.router=", net_fld[NW_ETH][NWF_ROUTER]);
+	put_kv_str(&p, "eth.dns=", net_fld[NW_ETH][NWF_DNS]);
+	put_kv_str(&p, "slip.address=", net_fld[NW_SLIP][NWF_ADDR]);
+	put_kv_str(&p, "slip.peer=", net_fld[NW_SLIP][NWF_ROUTER]);
+	put_kv_str(&p, "slip.dns=", net_fld[NW_SLIP][NWF_DNS]);
+	put_kv_str(&p, "slip.speed=", net_speed_pick == 19200 ? "19200" : "9600");
+
+	fd = open("/root/.config/nugdesk/network", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		write(fd, out, p - out);
+		close(fd);
+	}
+}
+
 static void init_defaults(void)
 {
 	int k, i;
@@ -298,6 +423,7 @@ static void init_defaults(void)
 		for (i = 0; i < SAVER_MAX_PAR; i++)
 			cfg_pick[k][i] = saver_param_def(k, i);
 	date_of(time(NULL), &dt);
+	load_net_prefs();
 }
 
 static void load_prefs(void)
@@ -444,7 +570,8 @@ static void save_prefs(void)
 	} else {
 		unlink("/root/.config/nugdesk/autoboot");
 	}
-	nug_reload(NUG_RELOAD_PREFS);
+	save_net_prefs();
+	nug_reload(NUG_RELOAD_PREFS | NUG_RELOAD_NET);
 	nug_sysctl(NUG_SYSCTL_VOLUME, vol_pick);
 }
 
@@ -773,6 +900,40 @@ static void draw_dock_page(void)
 	}
 }
 
+static int net_field_y(int i) { return 56 + i * 24; }
+
+static void draw_net_page(void)
+{
+	static const char *const flab[2][NWF_N] = {
+		{ "IP Address:", "Router:", "DNS:" },
+		{ "Local IP:", "Peer IP:", "DNS:" }
+	};
+	int i;
+
+	draw_radio(0, 32, net_type_pick == NW_ETH, "Ethernet", SH_NETTYPE, NW_ETH);
+	draw_radio(88, 32, net_type_pick == NW_SLIP, "SLIP", SH_NETTYPE, NW_SLIP);
+	if (net_type_pick == NW_SLIP) {
+		draw_radio(154, 32, net_speed_pick == 9600, "9600", SH_NETSPD, 9600);
+		draw_radio(216, 32, net_speed_pick == 19200, "19200", SH_NETSPD, 19200);
+	}
+	for (i = 0; i < NWF_N; i++) {
+		int y = net_field_y(i);
+		char *s = net_fld[net_type_pick][i];
+		draw_txt(ST_CX, y + 3, flab[net_type_pick][i], NUG_TEXT_BLACK);
+		nug_fill(win, ST_CX + 86, y, ST_CX + 266, y + 18, NUG_WHITE);
+		draw_rect(ST_CX + 86, y, 180, 18);
+		draw_txt(ST_CX + 91, y + 3, s, NUG_TEXT_BLACK);
+		if (i == net_focus) {
+			int cx = ST_CX + 91 + str_w(s);
+			nug_fill(win, cx, y + 2, cx + 1, y + 16, NUG_BLACK);
+		}
+	}
+	draw_checkbox(0, 132, net_auto_pick, "Auto-connect to network on boot", SH_NETAUTO, 0);
+	draw_action(0, 156, "Connect", H_NET_CONN);
+	draw_action(122, 156, "Disconnect", H_NET_DISC);
+	draw_txt(ST_CX, 184, net_status, NUG_TEXT_BLACK);
+}
+
 static void draw_desk_page(void)
 {
 	int y = 32, rh = row_h();
@@ -780,17 +941,13 @@ static void draw_desk_page(void)
 	draw_heading(0, y, "Wallpaper");
 	y += rh + 2;
 	draw_action(0, y, "Wallpaper...", H_WALL);
-	y += ACT_H + 12;
-	draw_heading(0, y, "Network");
-	y += rh + 2;
-	draw_action(0, y, "Network...", H_NET);
 	y += ACT_H + 14;
 	draw_checkbox(0, y, autoboot_pick, "Boot into NugDesk on startup", SH_AUTOBOOT, 0);
-	y += rh + 6;
+	y += rh + 10;
 	draw_heading(0, y, "NugLaunch");
 	y += rh + 2;
 	draw_action(0, y, "Reset NugLaunch", H_NLRESET);
-	y += ACT_H + 5;
+	y += ACT_H + 6;
 	draw_txt(ST_CX, y, msg, NUG_TEXT_BLACK);
 }
 
@@ -825,6 +982,7 @@ static void draw(void)
 	case PG_SAVER: draw_saver_page(); break;
 	case PG_MOUSE: draw_mouse_page(); break;
 	case PG_DOCK:  draw_dock_page(); break;
+	case PG_NET:   draw_net_page(); break;
 	default:       draw_desk_page(); break;
 	}
 
@@ -896,6 +1054,9 @@ static int handle_click(int x, int y)
 		case SH_DOCKPEEK: dock_peek_pick = !dock_peek_pick; draw(); return 0;
 		case SH_DBL:      dbl_pick = h->val; draw(); return 0;
 		case SH_DOCKMOD:  dock_mod_pick = h->val; draw(); return 0;
+		case SH_NETTYPE:  net_type_pick = h->val; draw(); return 0;
+		case SH_NETSPD:   net_speed_pick = h->val; draw(); return 0;
+		case SH_NETAUTO:  net_auto_pick = !net_auto_pick; draw(); return 0;
 		case SH_SPUP:     spin_step(h->val, 1); draw(); return 0;
 		case SH_SPDN:     spin_step(h->val, -1); draw(); return 0;
 		case SH_ACT:
@@ -908,6 +1069,23 @@ static int handle_click(int x, int y)
 				nug_launch("Wallpaper");
 			} else if (h->val == H_NET) {
 				nug_launch("Network");
+			} else if (h->val == H_NET_CONN) {
+				save_net_prefs();
+				if (net_type_pick == NW_ETH)
+					run_net_cmd("/bin/eth-up", net_fld[NW_ETH][NWF_ADDR],
+						    net_fld[NW_ETH][NWF_ROUTER], net_fld[NW_ETH][NWF_DNS]);
+				else
+					run_net_cmd("/bin/net-up", net_fld[NW_SLIP][NWF_ADDR],
+						    net_fld[NW_SLIP][NWF_ROUTER], net_fld[NW_SLIP][NWF_DNS]);
+				check_net_live();
+				nug_reload(NUG_RELOAD_NET);
+				draw();
+			} else if (h->val == H_NET_DISC) {
+				run_net_cmd("/sbin/ifconfig", "eth0", "down", NULL);
+				run_net_cmd("/sbin/ifconfig", "sl0", "down", NULL);
+				check_net_live();
+				nug_reload(NUG_RELOAD_NET);
+				draw();
 			} else if (h->val == H_PREVIEW) {
 				nug_sysctl(NUG_SYSCTL_PREVIEW_SAVER, saver_kind_pick);
 			} else if (h->val == H_NLRESET) {
@@ -996,6 +1174,15 @@ static int handle_click(int x, int y)
 				draw();
 			}
 		}
+	} else if (page == PG_NET) {
+		for (i = 0; i < NWF_N; i++) {
+			int fy = net_field_y(i);
+			if (x >= ST_CX + 86 && x < ST_CX + 266 && y >= fy && y < fy + 18) {
+				net_focus = i;
+				draw();
+				return 0;
+			}
+		}
 	}
 	return 0;
 }
@@ -1053,6 +1240,23 @@ int main(void)
 					else if (e.key[2] == 'B') { step_part(-1); draw(); }
 					else if (e.key[2] == 'C') { dt_sel = (dt_sel + 1) % NP; draw(); }
 					else if (e.key[2] == 'D') { dt_sel = (dt_sel + NP - 1) % NP; draw(); }
+				}
+			} else if (page == PG_NET && e.n == 1) {
+				unsigned char ch = (unsigned char)e.key[0];
+				if (ch == '\t') {
+					net_focus = (net_focus + 1) % NWF_N;
+					draw();
+				} else {
+					char *s = net_fld[net_type_pick][net_focus];
+					int l = strlen(s);
+					if ((ch == 8 || ch == 127) && l > 0) {
+						s[l - 1] = 0;
+						draw();
+					} else if (((ch >= '0' && ch <= '9') || ch == '.') && l < 15) {
+						s[l] = (char)ch;
+						s[l + 1] = 0;
+						draw();
+					}
 				}
 			}
 		}

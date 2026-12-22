@@ -36,6 +36,19 @@ fi
 # Ensure shared SDK headers (fonts, wmicons, aboutlogo) are generated
 "$REPO/scripts/build-sdk.sh" "$ARCH"
 
+ROMFS="$REPO/build/boot/romfs-$ARCH.bin"
+STAMP="$REPO/build/boot/.romfs-$ARCH.flags"
+WANT_FLAGS="DEBUG=$DEBUG NUGDESK_CFLAGS=$NUGDESK_CFLAGS"
+if [ -z "${FORCE_USERLAND:-}" ] && [ -f "$ROMFS" ] && [ -f "$STAMP" ] &&
+   [ "$(cat "$STAMP")" = "$WANT_FLAGS" ] &&
+   [ ! "$REPO/scripts/build-userland.sh" -nt "$ROMFS" ] &&
+   [ ! "$REPO/boot/asciilogo.txt" -nt "$ROMFS" ] &&
+   [ -z "$(find "$U" "$REPO/src/apps/nugdesk" "$REPO/src/sdk" "$REPO/build/sdk/include" \
+                "$REPO/build/wallpapers" -type f -newer "$ROMFS" -print -quit 2>/dev/null)" ]; then
+  printf 'rootfs [%s]: up to date (romfs %d bytes)\n' "$ARCH" "$(stat -c %s "$ROMFS")"
+  exit 0
+fi
+
 # 1. BusyBox (cached per arch if already built and config unchanged)
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
@@ -192,5 +205,6 @@ fi
 
 # 8. Pack ROMfs
 mkdir -p "$REPO/build/boot"
-genromfs -f "$REPO/build/boot/romfs-$ARCH.bin" -d "$R" -V macplus
-printf 'rootfs [%s]: %d KB, romfs %d bytes\n' "$ARCH" "$(du -sk "$R" | cut -f1)" "$(stat -c %s "$REPO/build/boot/romfs-$ARCH.bin")"
+genromfs -f "$ROMFS" -d "$R" -V macplus
+printf '%s\n' "$WANT_FLAGS" > "$STAMP"
+printf 'rootfs [%s]: %d KB, romfs %d bytes\n' "$ARCH" "$(du -sk "$R" | cut -f1)" "$(stat -c %s "$ROMFS")"

@@ -1,5 +1,8 @@
-# Build outputs (all compiled binaries, intermediate objects, and disk images)
+# Build outputs (intermediate objects, compiled binaries, staged trees)
 build/
+
+# Final BlueSCSI disk images (kept outside build/ so `make clean` never deletes them)
+disk_images/
 
 # Python virtual environment and caches
 .venv/
@@ -16,3 +19,4 @@ build/
 *.o
 *.a
 *.gdb
+roms/MacSE.ROM

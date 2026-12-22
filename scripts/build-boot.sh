@@ -44,6 +44,11 @@ echo "stage2 [$ARCH]: $s2 bytes, ends at 0x$end (limit 0x3C4000)"
 # Compress kernel stream with zopfli + 4-byte big-endian uncompressed size trailer
 be32() { printf "$(printf '\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"; }
 KIMG="$B/kernel-$ARCH.bin"
-zopfli --gzip -i${ZOPFLI_ITER:-15} -c "$KIMG" > /tmp/fl/k.gz
-{ cat /tmp/fl/k.gz; be32 "$(stat -c %s "$KIMG")"; } > "$B/stream-$ARCH.bin"
-echo "stream [$ARCH]: $(stat -c %s "$KIMG") -> $(stat -c %s "$B/stream-$ARCH.bin") bytes"
+STREAM="$B/stream-$ARCH.bin"
+if [ -n "${FORCE_BOOT:-}" ] || [ ! -f "$STREAM" ] || [ "$KIMG" -nt "$STREAM" ]; then
+  zopfli --gzip -i${ZOPFLI_ITER:-15} -c "$KIMG" > /tmp/fl/k.gz
+  { cat /tmp/fl/k.gz; be32 "$(stat -c %s "$KIMG")"; } > "$STREAM"
+  echo "stream [$ARCH]: $(stat -c %s "$KIMG") -> $(stat -c %s "$STREAM") bytes"
+else
+  echo "stream [$ARCH]: up to date ($(stat -c %s "$STREAM") bytes)"
+fi

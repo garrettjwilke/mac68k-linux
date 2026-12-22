@@ -5,7 +5,7 @@
 # Usage:
 #   ./scripts/home-dir-mount.sh [PATH_TO_IMG]
 #
-# Defaults to build/images/HD10_home_directory.hda, or ../HD10_home_directory.hda
+# Defaults to disk_images/HD10_home_directory.hda, or ../HD10_home_directory.hda
 # if present (override with HOME_IMG env var or first argument).
 set -euo pipefail
 
@@ -13,8 +13,8 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 IMG="${1:-${HOME_IMG:-}}"
 
 if [ -z "$IMG" ]; then
-  if [ -f "$REPO/build/images/HD10_home_directory.hda" ]; then
-    IMG="$REPO/build/images/HD10_home_directory.hda"
+  if [ -f "$REPO/disk_images/HD10_home_directory.hda" ]; then
+    IMG="$REPO/disk_images/HD10_home_directory.hda"
   elif [ -f "$REPO/../HD10_home_directory.hda" ]; then
     IMG="$REPO/../HD10_home_directory.hda"
   else
@@ -65,6 +65,6 @@ if [ -z "$MNT" ] || [ ! -d "$MNT" ]; then
 fi
 
 echo "Mounted at: $MNT ($DEV)"
-echo "Edit files under $MNT (e.g. $MNT/profile)."
+echo "Edit files under $MNT (e.g. $MNT/.profile)."
 printf "Press Enter when finished to safely eject... "
 read -r _ || true

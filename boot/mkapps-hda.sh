@@ -14,9 +14,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_ARCH="${1:-unified}"
 if [ "$APP_ARCH" = "unified" ]; then
-  DEFAULT_OUT="$REPO/build/images/HD20_apps.hda"
+  DEFAULT_OUT="$REPO/disk_images/HD20_apps.hda"
 else
-  DEFAULT_OUT="$REPO/build/images/HD20_apps_${APP_ARCH}.hda"
+  DEFAULT_OUT="$REPO/disk_images/HD20_apps_${APP_ARCH}.hda"
 fi
 OUT_IMG="${2:-$DEFAULT_OUT}"
 SIZE_MB="${3:-${APPS_SIZE_MB:-64}}"

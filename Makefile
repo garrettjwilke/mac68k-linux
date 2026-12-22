@@ -37,33 +37,49 @@ DOCKER_RUN := docker run --rm \
   -e NUGDESK_CFLAGS="$(NUGDESK_CFLAGS)" \
   $(DOCKER_IMG)
 
-.PHONY: all unified 68000 68020 debug wallpapers sdk apps app submodule-apps \
+.DEFAULT_GOAL := help
+
+.PHONY: help all unified 68000 68020 debug wallpapers sdk apps app submodule-apps \
         tools tool check-config home mount-home \
         kernel-68000 kernel-68020 userland-68000 userland-68020 boot-68000 boot-68020 \
-        images clean toolchain help
+        images clean toolchain
+
+help:
+	@echo "=================================================================="
+	@echo " mac68k-linux build system"
+	@echo "=================================================================="
+	@echo ""
+	@echo "Nothing was built because 'make' was run without a target."
+	@echo "Pick a target below:"
+	@echo ""
+	@echo "Full disk image builds (kernel + userland + boot + apps + tools):"
+	@echo "  make unified          Build unified 68000+68020 HD00_nugget_linux.hda + HD20_apps.hda"
+	@echo "  make 68000            Build 68000-only HD00 + HD20_apps"
+	@echo "  make 68020            Build 68020/Radius-only HD00 + HD20_apps"
+	@echo "  make debug            Build unified debug image (printk + SCC serial console)"
+	@echo "  make all              Alias for 'make unified'"
+	@echo ""
+	@echo "Component builds (controlled by build.config.json):"
+	@echo "  make sdk              Build shared SDK headers + libnug.a"
+	@echo "  make apps             Build enabled apps into build/apps/ (ARCH=all|68000|68020)"
+	@echo "  make app APP=<name>   Build a single app (e.g. make app APP=calculator)"
+	@echo "  make tools            Build enabled tools into build/tools/ (ARCH=all|68000|68020)"
+	@echo "  make tool TOOL=<name> Build a single tool (e.g. make tool TOOL=nugcc)"
+	@echo "  make images           Repack HD00 + HD20_apps into disk_images/ from current build/"
+	@echo ""
+	@echo "Home disk & utilities:"
+	@echo "  make home             Create a fresh disk_images/HD10_home_directory.hda"
+	@echo "  make mount-home       Mount disk_images/HD10_home_directory.hda and wait to safely eject"
+	@echo "  make check-config     Validate build.config.json"
+	@echo "  make clean            Delete build/ (keeps disk_images/ intact)"
+	@echo "  make toolchain        Build Docker image + crosstool-ng m68k toolchain"
+	@echo ""
+	@echo "Config: edit build.config.json (true/false) to enable or disable apps & tools."
 
 all: unified
 
 check-config:
 	@python3 scripts/config.py validate
-
-help:
-	@echo "mac68k-linux build targets:"
-	@echo "  make [unified]        Unified HD00_nugget_linux.hda + HD20_apps.hda (68000 + 68020)"
-	@echo "  make 68000            68000-only HD00 + HD20_apps"
-	@echo "  make 68020            68020/Radius-only HD00 + HD20_apps"
-	@echo "  make debug            Unified debug build (printk + SCC serial console)"
-	@echo "  make sdk              Build shared SDK headers + libnug.a"
-	@echo "  make apps             Build enabled apps (per build.config.json) into build/apps/"
-	@echo "  make app APP=<name>   Build a single app (e.g. make app APP=calculator)"
-	@echo "  make tools            Build enabled tools (per build.config.json) into build/tools/"
-	@echo "  make tool TOOL=<name> Build a single tool (e.g. make tool TOOL=nugcc)"
-	@echo "  make check-config     Validate build.config.json"
-	@echo "  make home             Create a fresh build/images/HD10_home_directory.hda"
-	@echo "  make mount-home       Mount HD10_home_directory.hda and wait to safely eject"
-	@echo "  make images           Pack build/images/HD00 + HD20 from current build/"
-	@echo "  make clean            Delete build/"
-	@echo "  make toolchain        Build Docker image + crosstool-ng m68k toolchain"
 
 wallpapers:
 	@if ls assets/wallpapers/*.png >/dev/null 2>&1; then \
@@ -107,10 +123,10 @@ submodule-apps: check-config
 	  fi; \
 	done
 
-tools: check-config
+tools: check-config sdk
 	@./scripts/build-tools.sh $(ARCH)
 
-tool: check-config
+tool: check-config sdk
 	@if [ -z "$(TOOL)" ]; then echo "Usage: make tool TOOL=<name> [ARCH=all|68000|68020]"; exit 1; fi
 	@./scripts/build-tools.sh $(ARCH) "$(TOOL)"
 

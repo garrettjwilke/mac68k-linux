@@ -2,19 +2,31 @@
 # Runs inside the macplus-build container.
 # Generates shared font + icon headers into /repo/build/sdk/include and
 # builds libnug.a for the requested architecture (68000, 68020, or all).
+# Incremental: skips up-to-date targets unless FORCE_SDK=1.
 set -euo pipefail
 
 REPO="${REPO:-/repo}"
 ARCH_TARGET="${1:-all}"
 CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
+FORCE_SDK="${FORCE_SDK:-}"
 W=/home/build/work
 INC="$REPO/build/sdk/include"
 
 mkdir -p "$INC"
 
+is_newer_in() {
+  local ref="$1"; shift
+  [ -f "$ref" ] || return 0
+  [ -n "$(find "$@" -type f -newer "$ref" -print -quit 2>/dev/null)" ]
+}
+
 # 1. Shared generated headers (fonts + desktop icons + about logo)
-REPO="$REPO" "$REPO/src/sdk/fonts/gen-fonts.sh" "$INC"
-python3 -I "$REPO/assets/icons/mkwmicons.py" --out "$INC"
+if [ -n "$FORCE_SDK" ] || is_newer_in "$INC/font6x13.h" "$REPO/src/sdk/fonts"; then
+  REPO="$REPO" "$REPO/src/sdk/fonts/gen-fonts.sh" "$INC"
+fi
+if [ -n "$FORCE_SDK" ] || is_newer_in "$INC/wmicons.h" "$REPO/assets/icons"; then
+  python3 -I "$REPO/assets/icons/mkwmicons.py" --out "$INC"
+fi
 
 build_lib() {
   local tag="$1"
@@ -22,7 +34,13 @@ build_lib() {
   local opt="$3"
   local cpu="$4"
   local outdir="$REPO/build/sdk/$tag"
+  local lib="$outdir/libnug.a"
   mkdir -p "$outdir"
+
+  if [ -z "$FORCE_SDK" ] && [ -f "$lib" ] && [ -f "$outdir/str68000.o" ] &&
+     ! is_newer_in "$lib" "$REPO/src/sdk/lib" "$REPO/src/sdk/include" "$INC"; then
+    return 0
+  fi
 
   local common_flags="--sysroot=$sysroot -I$REPO/src/sdk/include -I$INC -I$REPO/src/sdk/lib -I$REPO/src/mackerel-linux/arch/m68k/include $opt $cpu -msep-data -fno-common -ffunction-sections -fdata-sections"
 
@@ -31,10 +49,10 @@ build_lib() {
   ${CROSS}gcc $cpu -c -o "$outdir/str68000.o" "$REPO/src/sdk/lib/str68000.S"
   ${CROSS}gcc $cpu -c -o "$outdir/rowblit.o" "$REPO/src/sdk/lib/rowblit.S"
 
-  rm -f "$outdir/libnug.a"
-  ${CROSS}ar rcs "$outdir/libnug.a" \
+  rm -f "$lib"
+  ${CROSS}ar rcs "$lib" \
     "$outdir/nugapp.o" "$outdir/nugmodem.o" "$outdir/str68000.o" "$outdir/rowblit.o"
-  echo "sdk: built $outdir/libnug.a"
+  echo "sdk: built $lib"
 }
 
 if [ "$ARCH_TARGET" = "68000" ] || [ "$ARCH_TARGET" = "all" ]; then

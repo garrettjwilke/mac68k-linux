@@ -8,13 +8,20 @@ REPO="${REPO:-/repo}"
 ARCH="${1:-68000}"
 DEBUG="${DEBUG:-}"
 PROF="${PROF:-}"
+FORCE_KERNEL="${FORCE_KERNEL:-}"
 CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
 
 KSRC="$REPO/src/mackerel-linux"
 cd "$KSRC"
 
-# Refresh boot logo header from boot/asciilogo.txt
-python3 -I "$REPO/boot/mklogo.py" "$REPO/boot/asciilogo.txt" > arch/m68k/68000/macplus/nugget_logo.h
+# Refresh boot logo header only if content changed (avoids forcing early.o + vmlinux relink)
+python3 -I "$REPO/boot/mklogo.py" "$REPO/boot/asciilogo.txt" > /tmp/nugget_logo.h.new
+if [ ! -f arch/m68k/68000/macplus/nugget_logo.h ] ||
+   ! cmp -s /tmp/nugget_logo.h.new arch/m68k/68000/macplus/nugget_logo.h; then
+  mv /tmp/nugget_logo.h.new arch/m68k/68000/macplus/nugget_logo.h
+else
+  rm -f /tmp/nugget_logo.h.new
+fi
 
 if [ "$ARCH" = "68020" ]; then
   V="-nethd-radius"
@@ -68,9 +75,17 @@ if ! grep -q "^CONFIG_MACPLUS_PROF=$want_prof" "$O/.config" && { [ "$want_prof" 
   make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
 fi
 
+KOUT="$REPO/build/boot/kernel-$ARCH.bin"
+if [ -z "$FORCE_KERNEL" ] && [ -z "$regen" ] && [ -f "$KOUT" ] && [ -f "$O/vmlinux" ] &&
+   [ ! "$O/.config" -nt "$KOUT" ] &&
+   [ -z "$(find "$KSRC" -path "$KSRC/.git" -prune -o -type f -newer "$KOUT" -print -quit 2>/dev/null)" ]; then
+  printf 'kernel [%s]: up to date (%d bytes)\n' "$ARCH" "$(stat -c %s "$KOUT")"
+  exit 0
+fi
+
 make O="$O" ARCH=m68k CROSS_COMPILE="$CROSS" -j"$(nproc)" vmlinux
 
 mkdir -p "$REPO/build/boot"
 bss=0x$(${CROSS}nm "$O/vmlinux" | awk '/ __bss_start$/{print $1}')
-${CROSS}objcopy -O binary --pad-to="$bss" "$O/vmlinux" "$REPO/build/boot/kernel-$ARCH.bin"
-printf 'kernel [%s]: %d bytes\n' "$ARCH" "$(stat -c %s "$REPO/build/boot/kernel-$ARCH.bin")"
+${CROSS}objcopy -O binary --pad-to="$bss" "$O/vmlinux" "$KOUT"
+printf 'kernel [%s]: %d bytes\n' "$ARCH" "$(stat -c %s "$KOUT")"

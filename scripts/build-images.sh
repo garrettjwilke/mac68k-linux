@@ -1,6 +1,6 @@
 #!/bin/bash
 # Host-side image packer: creates HD00_nugget_linux*.hda and HD20_apps*.hda
-# inside build/images/ from build/boot/ and build/apps/.
+# inside disk_images/ from build/boot/ and build/apps/.
 #
 # Usage:
 #   DEBUG=1 ./scripts/build-images.sh [unified|68000|68020]
@@ -22,9 +22,9 @@ else
   PY="python3"
 fi
 
-mkdir -p "$REPO/build/images"
+mkdir -p "$REPO/disk_images"
 B="$REPO/build/boot"
-IMG="$REPO/build/images"
+IMG="$REPO/disk_images"
 cd "$REPO/boot"
 
 if [ "$TARGET" = "unified" ]; then

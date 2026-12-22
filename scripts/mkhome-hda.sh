@@ -1,12 +1,12 @@
 #!/bin/bash
 # Create a fresh read/write FAT32 BlueSCSI Home directory image (HD10_home_directory.hda)
-# on macOS with a default /root/profile ready to go.
+# on macOS with a default /root/.profile ready to go.
 #
 # Usage:
 #   ./scripts/mkhome-hda.sh [--force] [OUT_IMG] [SIZE_MB]
 #
 # Defaults:
-#   OUT_IMG = build/images/HD10_home_directory.hda
+#   OUT_IMG = disk_images/HD10_home_directory.hda
 #   SIZE_MB = 100
 set -euo pipefail
 
@@ -29,9 +29,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-OUT_IMG="${1:-$REPO/build/images/HD10_home_directory.hda}"
+OUT_IMG="${1:-$REPO/disk_images/HD10_home_directory.hda}"
 SIZE_MB="${2:-${HOME_SIZE_MB:-100}}"
-VOLNAME="NUGHOME"
+VOLNAME="HOME68K"
 
 if [ -e "$OUT_IMG" ] && [ "$FORCE" -ne 1 ]; then
   echo "Error: $OUT_IMG already exists." >&2
@@ -75,9 +75,9 @@ if [ -z "$MNT" ] || [ ! -d "$MNT" ]; then
   exit 1
 fi
 
-cat > "$MNT/profile" <<'EOF'
+cat > "$MNT/.profile" <<'EOF'
 # Nugget Linux user profile (sourced on login in TTY and NugTerm)
-# Both /root/profile and /root/.profile are supported.
+# Both /root/.profile and /root/profile are supported.
 
 # Shell prompt (\W = current directory name, \w = full path)
 export PS1='mac68k-linux [ \W ]: '

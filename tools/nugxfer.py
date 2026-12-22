@@ -44,11 +44,30 @@ class NugXferError(Exception):
 def discover_macs(port=DEFAULT_PORT, timeout=1.5):
     """Broadcast UDP NUGXFER? and collect replies from Macs on the LAN."""
     found = {}
+    targets = ["255.255.255.255", "127.0.0.1"]
+    try:
+        import re, subprocess
+        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"broadcast\s+(\d+\.\d+\.\d+\.\d+)", out):
+            if m.group(1) not in targets:
+                targets.insert(0, m.group(1))
+        arp = subprocess.check_output(["arp", "-an"], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-f:]+)", arp, re.I):
+            ip, mac = m.group(1), m.group(2).lower()
+            if mac in ("ff:ff:ff:ff:ff:ff", "(incomplete)"):
+                continue
+            if ip.startswith(("224.", "239.", "127.")) or ip.endswith(".255"):
+                continue
+            if ip not in targets:
+                targets.append(ip)
+    except Exception:
+        pass
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("", 0))
         sock.settimeout(0.25)
-        for target in ("255.255.255.255", "127.0.0.1"):
+        for target in targets:
             try:
                 sock.sendto(b"NUGXFER?\n", (target, port))
             except OSError:

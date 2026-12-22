@@ -1,11 +1,10 @@
 /*
- * Network Update: Differential LAN OS & Apps updater for mac68k-linux.
+ * Network Update: Differential LAN Apps updater for mac68k-linux.
  * Standalone NugDesk SDK app modeled on File Transfer (nugxfer_app.c).
  *
- * - Locks NugDesk with nug_modal() while active so no other app touches disks.
- * - App updates install live to /apps and refresh NugDesk with no reboot.
- * - OS updates stage verified 16 KB chunks to /root, flash HD00 locally,
- *   sync disks, and trigger a clean reboot via kill(1, SIGTERM).
+ * Locks NugDesk with nug_modal() while active (also suppressing screensaver),
+ * installs/updates only changed apps on /apps, and refreshes NugDesk live
+ * with no reboot required.
  */
 #include <errno.h>
 #include <signal.h>
@@ -30,7 +29,6 @@ static char local_ip[24];
 static char pin_str[8];
 static int use_pin = 1;
 static int locked = 0;
-static int flashing_os = 0;
 
 static char log_ring[LOG_LINES][LOG_LEN];
 static int log_count = 0;
@@ -124,22 +122,21 @@ static void draw_checkbox(int x, int y, const char *label, int on)
 	nug_text(win, x + 16, y - 1, NUG_SYSTEM, NUG_TEXT_BLACK, label, (int)strlen(label));
 }
 
+static int is_busy_updating(void)
+{
+	return upd.state == UPD_RECV_APP;
+}
+
 static void draw(void)
 {
 	char line[96], num[24], b1[24], b2[24];
 	int i, y;
+	int busy = is_busy_updating();
 
 	nug_fill(win, 0, 0, WIN_W, WIN_H, NUG_WHITE);
 
 	/* Top status banner */
-	if (flashing_os) {
-		const char *b = "WRITING OS TO HD00 - DO NOT POWER OFF";
-		int bw = nug_text_w(NUG_SYSTEM, b, (int)strlen(b));
-
-		nug_fill(win, 8, 8, WIN_W - 8, 26, NUG_BLACK);
-		nug_text(win, (WIN_W - bw) / 2, 11, NUG_SYSTEM, NUG_TEXT_WHITE,
-			 b, (int)strlen(b));
-	} else if (upd.running) {
+	if (upd.running) {
 		const char *b = "OS LOCKED - NETWORK UPDATE MODE";
 		int bw = nug_text_w(NUG_SYSTEM, b, (int)strlen(b));
 
@@ -174,12 +171,13 @@ static void draw(void)
 	str_cat(line, sizeof(line), "PIN:  ");
 	str_cat(line, sizeof(line), use_pin ? pin_str : "(disabled)");
 	nug_text(win, 16, 56, NUG_SYSTEM, NUG_TEXT_BLACK, line, (int)strlen(line));
-	draw_checkbox(188, 57, "Require PIN", use_pin);
+	if (!busy)
+		draw_checkbox(188, 57, "Require PIN", use_pin);
 
 	/* Status line */
 	line[0] = 0;
-	if (flashing_os || upd.state == UPD_APPLYING_OS) {
-		str_cat(line, sizeof(line), upd.status_label[0] ? upd.status_label : "Applying OS update...");
+	if (busy) {
+		str_cat(line, sizeof(line), upd.status_label[0] ? upd.status_label : "Installing app...");
 	} else if (!upd.running) {
 		str_cat(line, sizeof(line), "Status: Idle");
 	} else if (upd.state == UPD_IDLE) {
@@ -187,16 +185,12 @@ static void draw(void)
 	} else if (upd.state == UPD_CONNECTED) {
 		str_cat(line, sizeof(line), "Connected: ");
 		str_cat(line, sizeof(line), upd.peer_ip);
-	} else if (upd.state == UPD_RECV_APP || upd.state == UPD_RECV_CHUNK) {
-		str_cat(line, sizeof(line), upd.status_label);
 	}
 	nug_text(win, 10, 84, NUG_SYSTEM, NUG_TEXT_BLACK, line, (int)strlen(line));
 
 	/* Progress bar */
 	nug_frame(win, 10, 102, WIN_W - 10, 116);
-	if (upd.bytes_total > 0 &&
-	    (flashing_os || upd.state == UPD_RECV_APP || upd.state == UPD_RECV_CHUNK ||
-	     upd.state == UPD_APPLYING_OS)) {
+	if (upd.bytes_total > 0 && busy) {
 		int inner = (WIN_W - 24);
 		unsigned long fill_w;
 
@@ -212,26 +206,17 @@ static void draw(void)
 		if (fill_w > 0)
 			nug_fill(win, 12, 104, 12 + (int)fill_w, 114, NUG_BLACK);
 
+		fmt_bytes(upd.bytes_done, b1, sizeof(b1));
+		fmt_bytes(upd.bytes_total, b2, sizeof(b2));
 		line[0] = 0;
-		if (upd.state == UPD_RECV_APP) {
-			fmt_bytes(upd.bytes_done, b1, sizeof(b1));
-			fmt_bytes(upd.bytes_total, b2, sizeof(b2));
-			str_cat(line, sizeof(line), b1);
-			str_cat(line, sizeof(line), " / ");
-			str_cat(line, sizeof(line), b2);
-		} else {
-			upd_u64_to_str(upd.bytes_done, b1);
-			upd_u64_to_str(upd.bytes_total, b2);
-			str_cat(line, sizeof(line), "Chunk ");
-			str_cat(line, sizeof(line), b1);
-			str_cat(line, sizeof(line), " / ");
-			str_cat(line, sizeof(line), b2);
-		}
+		str_cat(line, sizeof(line), b1);
+		str_cat(line, sizeof(line), " / ");
+		str_cat(line, sizeof(line), b2);
 		nug_text(win, 10, 120, NUG_MONO, NUG_TEXT_BLACK, line, (int)strlen(line));
 	} else {
 		const char *hint = upd.running
-			? "Run tools/nugupdate.py on host to update"
-			: "Click Start & Lock to accept updates";
+			? "Run tools/nugupdate.py on host to update apps"
+			: "Click Start & Lock to accept app updates";
 
 		nug_text(win, 10, 120, NUG_MONO, NUG_TEXT_BLACK, hint, (int)strlen(hint));
 	}
@@ -241,10 +226,11 @@ static void draw(void)
 	for (i = 0, y = 142; i < log_count; i++, y += 13)
 		nug_text(win, 14, y, NUG_MONO, NUG_TEXT_BLACK, log_ring[i], (int)strlen(log_ring[i]));
 
-	/* Bottom buttons */
-	if (!flashing_os) {
+	/* Bottom buttons: hidden while an app transfer is in progress */
+	if (!busy) {
 		draw_btn(12, BTN_Y, 116, BTN_H, upd.running ? "Stop & Unlock" : "Start & Lock", 1);
-		draw_btn(138, BTN_Y, 96, BTN_H, upd.running ? "Sync Disks" : "New PIN", 0);
+		if (!upd.running)
+			draw_btn(138, BTN_Y, 96, BTN_H, "New PIN", 0);
 		draw_btn(WIN_W - 84, BTN_Y, 72, BTN_H, "Quit", 0);
 	}
 
@@ -276,7 +262,7 @@ static void start_server(void)
 	}
 	locked = 1;
 	nug_modal(win, 1, 1);
-	add_log("Ready for OS & App updates", NULL);
+	add_log("Ready for app updates", NULL);
 }
 
 static void stop_server(void)
@@ -303,7 +289,7 @@ int main(void)
 	upd_get_local_ip(local_ip, sizeof(local_ip));
 	upd_gen_pin(pin_str);
 
-	nug_about("Network Update\nDifferential LAN updater for mac68k-linux OS & Apps.");
+	nug_about("Network Update\nDifferential LAN App updater for mac68k-linux.");
 	wx = (nug_screen_w - WIN_W) / 2;
 	wy = (nug_screen_h - WIN_H) / 2;
 	if (wx < 8) wx = 8;
@@ -327,28 +313,6 @@ int main(void)
 		int maxfd = nfd;
 		int r;
 
-		if (upd.commit_pending) {
-			flashing_os = 1;
-			draw();
-			if (upd_apply_staged_os(&upd) == 0) {
-				add_log("OS updated! Rebooting...", NULL);
-				upd.status_label[0] = 0;
-				str_cat(upd.status_label, sizeof(upd.status_label), "Rebooting...");
-				draw();
-				sync();
-				kill(1, SIGTERM);
-				for (;;)
-					sleep(10);
-			} else {
-				flashing_os = 0;
-				upd.commit_pending = 0;
-				upd.state = UPD_IDLE;
-				add_log("ERROR: OS update failed!", NULL);
-				nug_beep();
-				draw();
-			}
-		}
-
 		nug_wait_ready();
 
 		FD_ZERO(&rfds);
@@ -371,11 +335,14 @@ int main(void)
 
 			while (got > 0) {
 				if (e.type == NUG_CLOSED) {
-					running_app = 0;
-					break;
+					if (!is_busy_updating()) {
+						running_app = 0;
+						break;
+					}
+					nug_beep();
 				} else if (e.type == NUG_EXPOSE) {
 					draw();
-				} else if (e.type == NUG_DOWN) {
+				} else if (e.type == NUG_DOWN && !is_busy_updating()) {
 					if (e.x >= 184 && e.x <= 310 && e.y >= 52 && e.y <= 72) {
 						if (!upd.running || upd.state == UPD_IDLE) {
 							use_pin = !use_pin;
@@ -397,20 +364,15 @@ int main(void)
 							else
 								start_server();
 							draw();
-						} else if (e.x >= 138 && e.x <= 234) {
-							if (upd.running) {
-								sync();
-								add_log("Disks synced", NULL);
-							} else {
-								upd_gen_pin(pin_str);
-							}
+						} else if (!upd.running && e.x >= 138 && e.x <= 234) {
+							upd_gen_pin(pin_str);
 							draw();
 						} else if (e.x >= WIN_W - 84 && e.x <= WIN_W - 12) {
 							running_app = 0;
 							break;
 						}
 					}
-				} else if (e.type == NUG_KEY) {
+				} else if (e.type == NUG_KEY && !is_busy_updating()) {
 					if (e.n == 1 && (e.key[0] == 'q' || e.key[0] == 'Q')) {
 						running_app = 0;
 						break;
@@ -423,8 +385,7 @@ int main(void)
 		if (running_app && r > 0 && upd_step(&upd, &rfds, &wfds)) {
 			if (upd.state != last_drawn_state ||
 			    upd.bytes_done == upd.bytes_total ||
-			    upd.state == UPD_RECV_CHUNK ||
-			    upd.bytes_done >= last_drawn_done + 8192UL ||
+			    (upd.state == UPD_RECV_APP && upd.bytes_done >= last_drawn_done + 16384UL) ||
 			    upd.bytes_done < last_drawn_done) {
 				draw();
 			}

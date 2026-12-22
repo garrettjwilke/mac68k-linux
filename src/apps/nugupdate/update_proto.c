@@ -1,5 +1,5 @@
 /*
- * update_proto.c: Lightweight LAN differential updater server (NUGUPD v1).
+ * update_proto.c: Lightweight LAN differential Apps updater server (NUGUPD v1).
  *
  * Designed for 4 MB noMMU m68k uClinux (68000 / 68020) and portable to POSIX
  * hosts for automated testing. Avoids stdio (printf/scanf) to keep bFLT size
@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,11 +123,6 @@ static uint32_t crc32_update(uint32_t crc, const unsigned char *buf, int len)
 	return crc;
 }
 
-static uint32_t crc32_buf(const unsigned char *buf, int len)
-{
-	return crc32_update(0xffffffffU, buf, len) ^ 0xffffffffU;
-}
-
 static void str_cat(char *dst, int cap, const char *src)
 {
 	int dl = (int)strlen(dst);
@@ -162,7 +158,7 @@ static void emit_prog(struct upd_ctx *ctx, const char *label,
 		ctx->prog_cb(label, done, total, ctx->cb_ud);
 }
 
-/* ---- Socket helpers ---- */
+/* ---- Socket & I/O helpers ---- */
 
 static void set_nonblock(int fd)
 {
@@ -234,26 +230,6 @@ static int write_full(int fd, const void *buf, int len)
 		off += (int)w;
 	}
 	return 0;
-}
-
-static int read_full(int fd, void *buf, int len)
-{
-	unsigned char *p = (unsigned char *)buf;
-	int off = 0;
-
-	while (off < len) {
-		ssize_t r = read(fd, p + off, len - off);
-
-		if (r < 0) {
-			if (errno == EINTR)
-				continue;
-			return -1;
-		}
-		if (r == 0)
-			return off;
-		off += (int)r;
-	}
-	return off;
 }
 
 /* ---- Path & filesystem helpers ---- */
@@ -487,7 +463,6 @@ static void mf_save(struct upd_ctx *ctx)
 	rename(tmp, path);
 }
 
-/* Walk /apps recursively and populate fresh manifest list */
 struct walk_state {
 	struct upd_ctx *ctx;
 	struct upd_manifest_ent *out;
@@ -513,7 +488,7 @@ static void walk_apps_dir(struct walk_state *ws, const char *rel_prefix)
 	if (!d)
 		return;
 	while ((de = readdir(d)) != NULL) {
-		char rel[192], full[UPD_PATH_MAX];
+		char rel[96], full[UPD_PATH_MAX];
 		struct stat st;
 
 		if (de->d_name[0] == '.' &&
@@ -576,7 +551,6 @@ static void walk_apps_dir(struct walk_state *ws, const char *rel_prefix)
 	closedir(d);
 }
 
-/* Rebuild /apps/.apps.idx (top-level files + 1-level visible subdirs like Games/) */
 static int cmp_str_ptr(const void *a, const void *b)
 {
 	return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -658,144 +632,6 @@ static void rebuild_apps_idx(struct upd_ctx *ctx)
 		free(names[i]);
 }
 
-/* ---- HD00 helpers ---- */
-
-static int open_hd0_raw(struct upd_ctx *ctx, int flags, struct upd_machd_info *info)
-{
-	int fd = open(ctx->hd0_path, flags);
-
-	if (fd < 0)
-		return -1;
-	if (ctx->mock_hd0) {
-		struct stat st;
-
-		if (fstat(fd, &st) != 0) {
-			close(fd);
-			return -1;
-		}
-		if (info) {
-			info->base_block = 96;
-			info->total_blocks = (uint32_t)(st.st_size / 512);
-			info->hfs_blocks = info->total_blocks > 96 ? info->total_blocks - 96 : info->total_blocks;
-			info->scsi_id = 0;
-			info->ro = 0;
-		}
-		return fd;
-	}
-	if (info) {
-		if (ioctl(fd, UPD_MACHD_GET_INFO, info) != 0) {
-			close(fd);
-			return -1;
-		}
-	}
-	{
-		int one = 1;
-
-		if (ioctl(fd, UPD_MACHD_SET_RAW, &one) != 0) {
-			close(fd);
-			return -1;
-		}
-	}
-	return fd;
-}
-
-/* Fast signature of HD00: CRC32 of blocks 0..7 + CRC32 of first 4 KB of HFS partition */
-static int compute_hd0_sig(int hd_fd, uint32_t base_block, unsigned char *buf,
-			   uint32_t *sig1, uint32_t *sig2)
-{
-	if (lseek(hd_fd, 0, SEEK_SET) < 0 || read_full(hd_fd, buf, 4096) != 4096)
-		return -1;
-	*sig1 = crc32_buf(buf, 4096);
-	if (lseek(hd_fd, (off_t)base_block * 512, SEEK_SET) < 0 ||
-	    read_full(hd_fd, buf, 4096) != 4096)
-		return -1;
-	*sig2 = crc32_buf(buf, 4096);
-	return 0;
-}
-
-#define HASH_MAGIC "NUGHASH1"
-#define PKG_MAGIC  "NUGOSPK1"
-
-struct hash_hdr {
-	char magic[8];
-	uint32_t total_chunks;
-	uint32_t sig1;
-	uint32_t sig2;
-};
-
-struct pkg_hdr {
-	char magic[8];
-	uint32_t num_chunks;
-	uint32_t image_size;
-};
-
-struct pkg_rec_hdr {
-	uint32_t chunk_idx;
-	uint32_t len;
-	uint32_t crc;
-};
-
-static void hash_cache_path(struct upd_ctx *ctx, char *out, int cap)
-{
-	str_set(out, cap, ctx->root_dir);
-	str_cat(out, cap, "/.config/nugupdate/hd00.hashes");
-}
-
-static void os_pkg_path(struct upd_ctx *ctx, char *out, int cap)
-{
-	str_set(out, cap, ctx->root_dir);
-	str_cat(out, cap, "/.nugupdate_os.pkg");
-}
-
-static int load_hash_cache(struct upd_ctx *ctx, uint32_t want_chunks,
-			   uint32_t sig1, uint32_t sig2, uint32_t *out)
-{
-	char path[UPD_PATH_MAX];
-	struct hash_hdr hdr;
-	int fd;
-	size_t bytes = (size_t)want_chunks * sizeof(uint32_t);
-
-	hash_cache_path(ctx, path, sizeof(path));
-	fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return -1;
-	if (read_full(fd, &hdr, (int)sizeof(hdr)) != (int)sizeof(hdr) ||
-	    memcmp(hdr.magic, HASH_MAGIC, 8) != 0 ||
-	    hdr.total_chunks != want_chunks ||
-	    hdr.sig1 != sig1 || hdr.sig2 != sig2) {
-		close(fd);
-		return -1;
-	}
-	if (read_full(fd, out, (int)bytes) != (int)bytes) {
-		close(fd);
-		return -1;
-	}
-	close(fd);
-	return 0;
-}
-
-static void save_hash_cache(struct upd_ctx *ctx, uint32_t total_chunks,
-			    uint32_t sig1, uint32_t sig2, const uint32_t *hashes)
-{
-	char path[UPD_PATH_MAX];
-	struct hash_hdr hdr;
-	int fd;
-
-	hash_cache_path(ctx, path, sizeof(path));
-	ensure_parent_dir(path);
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0)
-		return;
-	memcpy(hdr.magic, HASH_MAGIC, 8);
-	hdr.total_chunks = total_chunks;
-	hdr.sig1 = sig1;
-	hdr.sig2 = sig2;
-	write_full(fd, &hdr, (int)sizeof(hdr));
-	write_full(fd, hashes, (int)((size_t)total_chunks * sizeof(uint32_t)));
-	fsync(fd);
-	close(fd);
-}
-
 /* ---- Client lifecycle ---- */
 
 static void close_active_transfer(struct upd_ctx *ctx, int abort_xfer)
@@ -809,36 +645,20 @@ static void close_active_transfer(struct upd_ctx *ctx, int abort_xfer)
 	ctx->tmp_path[0] = 0;
 	ctx->cur_path[0] = 0;
 	ctx->cur_rel[0] = 0;
-
-	if (abort_xfer && ctx->pkg_fd >= 0) {
-		char ppath[UPD_PATH_MAX];
-
-		close(ctx->pkg_fd);
-		ctx->pkg_fd = -1;
-		os_pkg_path(ctx, ppath, sizeof(ppath));
-		unlink(ppath);
-		ctx->stage_expected_chunks = 0;
-		ctx->stage_received_chunks = 0;
-	}
 	ctx->bytes_done = 0;
 	ctx->bytes_total = 0;
-	ctx->cur_chunk_got = 0;
 }
 
 static void drop_client(struct upd_ctx *ctx)
 {
-	int abort_xfer = (ctx->state == UPD_RECV_APP || ctx->state == UPD_RECV_CHUNK ||
-			  ctx->pkg_fd >= 0);
+	int abort_xfer = (ctx->state == UPD_RECV_APP);
 
-	if (ctx->commit_pending)
-		abort_xfer = 0;
 	close_active_transfer(ctx, abort_xfer);
 	if (ctx->client_fd >= 0) {
 		close(ctx->client_fd);
 		ctx->client_fd = -1;
 	}
-	if (!ctx->commit_pending)
-		ctx->state = UPD_IDLE;
+	ctx->state = UPD_IDLE;
 	ctx->authed = 0;
 	ctx->line_len = 0;
 	if (ctx->peer_ip[0]) {
@@ -893,7 +713,7 @@ static void cmd_apps_manifest(struct upd_ctx *ctx, int force_verify, int include
 	char line[256], hex[10], num[24];
 	int i;
 
-	emit_log(ctx, force_verify ? "Scanning /apps (full CRC)..." : "Reading /apps manifest...");
+	emit_log(ctx, force_verify ? "Scanning /apps (full CRC)..." : "Checking /apps manifest...");
 	emit_prog(ctx, "Checking /apps...", 0, 0);
 	mf_load(ctx, include_hidden);
 
@@ -972,7 +792,7 @@ static void cmd_app_put(struct upd_ctx *ctx, const char *arg)
 	ctx->crc = 0xffffffffU;
 	str_set(ctx->cur_rel, sizeof(ctx->cur_rel), p);
 	str_set(ctx->cur_path, sizeof(ctx->cur_path), full);
-	str_set(ctx->status_label, sizeof(ctx->status_label), "App: ");
+	str_set(ctx->status_label, sizeof(ctx->status_label), "Installing: ");
 	str_cat(ctx->status_label, sizeof(ctx->status_label), p);
 
 	send_line(ctx->client_fd, "READY");
@@ -1041,219 +861,6 @@ static void cmd_apps_finish(struct upd_ctx *ctx)
 	ctx->dirty = 1;
 }
 
-static void cmd_os_info(struct upd_ctx *ctx)
-{
-	struct upd_machd_info info;
-	int fd = open_hd0_raw(ctx, O_RDONLY, &info);
-	char line[128], num[24];
-
-	if (fd < 0) {
-		send_err(ctx->client_fd, "hd0 open/ioctl");
-		return;
-	}
-	close(fd);
-
-	str_set(line, sizeof(line), "OK ");
-	upd_u64_to_str((unsigned long)info.total_blocks * 512UL, num);
-	str_cat(line, sizeof(line), num);
-	str_cat(line, sizeof(line), " ");
-	upd_u64_to_str((unsigned long)info.base_block, num);
-	str_cat(line, sizeof(line), num);
-	str_cat(line, sizeof(line), " ");
-	upd_u64_to_str((unsigned long)info.hfs_blocks, num);
-	str_cat(line, sizeof(line), num);
-	str_cat(line, sizeof(line), " ");
-	upd_u64_to_str((unsigned long)info.ro, num);
-	str_cat(line, sizeof(line), num);
-	str_cat(line, sizeof(line), " ");
-	upd_u64_to_str(UPD_CHUNK_SIZE, num);
-	str_cat(line, sizeof(line), num);
-	send_line(ctx->client_fd, line);
-}
-
-static void cmd_os_hashes(struct upd_ctx *ctx, int force_scan)
-{
-	struct upd_machd_info info;
-	int fd = open_hd0_raw(ctx, O_RDONLY, &info);
-	uint32_t total_bytes, total_chunks, sig1 = 0, sig2 = 0, i;
-	uint32_t *hashes;
-	int cached = 0;
-	char line[64], num[24], hex[10];
-
-	if (fd < 0) {
-		send_err(ctx->client_fd, "hd0 open");
-		return;
-	}
-	total_bytes = info.total_blocks * 512U;
-	total_chunks = (total_bytes + UPD_CHUNK_SIZE - 1U) / UPD_CHUNK_SIZE;
-	hashes = malloc((size_t)total_chunks * sizeof(uint32_t));
-	if (!hashes) {
-		close(fd);
-		send_err(ctx->client_fd, "oom");
-		return;
-	}
-
-	if (compute_hd0_sig(fd, info.base_block, ctx->io_buf, &sig1, &sig2) != 0) {
-		free(hashes);
-		close(fd);
-		send_err(ctx->client_fd, "hd0 sig");
-		return;
-	}
-
-	if (!force_scan && load_hash_cache(ctx, total_chunks, sig1, sig2, hashes) == 0) {
-		cached = 1;
-		emit_log(ctx, "HD00 hash cache hit");
-	} else {
-		emit_log(ctx, "Scanning HD00 chunks...");
-		if (lseek(fd, 0, SEEK_SET) < 0) {
-			free(hashes);
-			close(fd);
-			send_err(ctx->client_fd, "hd0 seek");
-			return;
-		}
-		for (i = 0; i < total_chunks; i++) {
-			uint32_t off = i * UPD_CHUNK_SIZE;
-			int want = (int)((total_bytes - off) > UPD_CHUNK_SIZE
-					 ? UPD_CHUNK_SIZE : (total_bytes - off));
-			int got = read_full(fd, ctx->chunk_buf, want);
-
-			if (got != want) {
-				free(hashes);
-				close(fd);
-				send_err(ctx->client_fd, "hd0 read");
-				return;
-			}
-			hashes[i] = crc32_buf(ctx->chunk_buf, want);
-			if ((i & 7U) == 0 || i + 1 == total_chunks)
-				emit_prog(ctx, "Scanning HD00...", i + 1, total_chunks);
-		}
-		save_hash_cache(ctx, total_chunks, sig1, sig2, hashes);
-	}
-	close(fd);
-
-	str_set(line, sizeof(line), "OK ");
-	upd_u64_to_str(total_chunks, num);
-	str_cat(line, sizeof(line), num);
-	str_cat(line, sizeof(line), cached ? " cached" : " scanned");
-	send_line(ctx->client_fd, line);
-
-	for (i = 0; i < total_chunks; i++) {
-		u32_to_hex8(hashes[i], hex);
-		if (send_all(ctx->client_fd, hex, 8) < 0 ||
-		    send_all(ctx->client_fd, "\n", 1) < 0)
-			break;
-	}
-	free(hashes);
-	ctx->dirty = 1;
-}
-
-static void cmd_os_stage_begin(struct upd_ctx *ctx, const char *arg)
-{
-	const char *p = arg;
-	uint32_t num_chunks, img_size;
-	struct upd_machd_info info;
-	struct pkg_hdr hdr;
-	char ppath[UPD_PATH_MAX];
-	int hfd;
-
-	num_chunks = (uint32_t)parse_ul(p, &p);
-	while (*p == ' ') p++;
-	img_size = (uint32_t)parse_ul(p, &p);
-
-	hfd = open_hd0_raw(ctx, O_RDWR, &info);
-	if (hfd < 0) {
-		send_err(ctx->client_fd, "hd0 not writable");
-		return;
-	}
-	close(hfd);
-	if (info.ro) {
-		send_err(ctx->client_fd, "hd0 read-only");
-		return;
-	}
-	if (img_size == 0 || img_size > info.total_blocks * 512U) {
-		send_err(ctx->client_fd, "image larger than hd0");
-		return;
-	}
-
-	if (ctx->pkg_fd >= 0) {
-		close(ctx->pkg_fd);
-		ctx->pkg_fd = -1;
-	}
-	os_pkg_path(ctx, ppath, sizeof(ppath));
-	ctx->pkg_fd = open(ppath, O_RDWR | O_CREAT | O_TRUNC, 0644);
-	if (ctx->pkg_fd < 0) {
-		send_err(ctx->client_fd, "stage file create");
-		return;
-	}
-	memcpy(hdr.magic, PKG_MAGIC, 8);
-	hdr.num_chunks = num_chunks;
-	hdr.image_size = img_size;
-	if (write_full(ctx->pkg_fd, &hdr, (int)sizeof(hdr)) != 0) {
-		close(ctx->pkg_fd);
-		ctx->pkg_fd = -1;
-		unlink(ppath);
-		send_err(ctx->client_fd, "stage write");
-		return;
-	}
-	ctx->stage_expected_chunks = num_chunks;
-	ctx->stage_received_chunks = 0;
-	ctx->stage_image_size = img_size;
-	emit_log(ctx, "Staging OS update on /root...");
-	send_line(ctx->client_fd, "OK");
-	ctx->dirty = 1;
-}
-
-static void cmd_os_stage_chunk(struct upd_ctx *ctx, const char *arg)
-{
-	const char *p = arg;
-	uint32_t idx, len, crc;
-
-	if (ctx->pkg_fd < 0) {
-		send_err(ctx->client_fd, "not staging");
-		return;
-	}
-	idx = (uint32_t)parse_ul(p, &p);
-	while (*p == ' ') p++;
-	len = (uint32_t)parse_ul(p, &p);
-	while (*p == ' ') p++;
-	crc = parse_hex32(p, &p);
-
-	if (len == 0 || len > UPD_CHUNK_SIZE ||
-	    (uint64_t)idx * UPD_CHUNK_SIZE + len > ctx->stage_image_size) {
-		send_err(ctx->client_fd, "bad chunk bounds");
-		return;
-	}
-
-	ctx->cur_chunk_idx = idx;
-	ctx->cur_chunk_len = len;
-	ctx->cur_chunk_expect_crc = crc;
-	ctx->cur_chunk_got = 0;
-	ctx->bytes_done = ctx->stage_received_chunks;
-	ctx->bytes_total = ctx->stage_expected_chunks;
-	str_set(ctx->status_label, sizeof(ctx->status_label), "Staging OS update...");
-
-	send_line(ctx->client_fd, "READY");
-	ctx->state = UPD_RECV_CHUNK;
-	ctx->dirty = 1;
-}
-
-static void cmd_os_commit(struct upd_ctx *ctx)
-{
-	if (ctx->pkg_fd < 0 || ctx->stage_received_chunks != ctx->stage_expected_chunks) {
-		send_err(ctx->client_fd, "incomplete stage");
-		return;
-	}
-	fsync(ctx->pkg_fd);
-	close(ctx->pkg_fd);
-	ctx->pkg_fd = -1;
-
-	ctx->commit_pending = 1;
-	ctx->state = UPD_APPLYING_OS;
-	send_line(ctx->client_fd, "OK APPLYING");
-	emit_log(ctx, "Staged OK; applying to HD00...");
-	drop_client(ctx);
-}
-
 static void dispatch_line(struct upd_ctx *ctx, char *line)
 {
 	int len = (int)strlen(line);
@@ -1295,128 +902,11 @@ static void dispatch_line(struct upd_ctx *ctx, char *line)
 		cmd_app_rm(ctx, line + 7);
 	else if (strcmp(line, "APPS_FINISH") == 0)
 		cmd_apps_finish(ctx);
-	else if (strcmp(line, "OS_INFO") == 0)
-		cmd_os_info(ctx);
-	else if (strcmp(line, "OS_HASHES") == 0)
-		cmd_os_hashes(ctx, 0);
-	else if (strcmp(line, "OS_HASHES force") == 0)
-		cmd_os_hashes(ctx, 1);
-	else if (strncmp(line, "OS_STAGE_BEGIN ", 15) == 0)
-		cmd_os_stage_begin(ctx, line + 15);
-	else if (strncmp(line, "OS_STAGE_CHUNK ", 15) == 0)
-		cmd_os_stage_chunk(ctx, line + 15);
-	else if (strcmp(line, "OS_COMMIT") == 0)
-		cmd_os_commit(ctx);
-	else if (strcmp(line, "SYNC") == 0) {
-		sync();
-		send_line(ctx->client_fd, "OK");
-		emit_log(ctx, "Disks synced");
-	} else {
+	else
 		send_err(ctx->client_fd, "unknown command");
-	}
 }
 
-/* ---- Local 2-phase OS commit (reads /root/.nugupdate_os.pkg -> writes /dev/hd0) ---- */
-
-int upd_apply_staged_os(struct upd_ctx *ctx)
-{
-	char ppath[UPD_PATH_MAX];
-	struct pkg_hdr hdr;
-	struct pkg_rec_hdr rh;
-	struct upd_machd_info info;
-	int pfd = -1, hfd = -1;
-	uint32_t i, total_bytes, total_chunks;
-	uint32_t sig1 = 0, sig2 = 0;
-	uint32_t *hashes = NULL;
-	int have_hashes = 0;
-
-	os_pkg_path(ctx, ppath, sizeof(ppath));
-	pfd = open(ppath, O_RDONLY);
-	if (pfd < 0)
-		return -1;
-	if (read_full(pfd, &hdr, (int)sizeof(hdr)) != (int)sizeof(hdr) ||
-	    memcmp(hdr.magic, PKG_MAGIC, 8) != 0) {
-		close(pfd);
-		return -1;
-	}
-
-	/* Pass 1: Verify every staged chunk on /root BEFORE touching HD00 */
-	emit_prog(ctx, "Verifying staged OS...", 0, hdr.num_chunks);
-	for (i = 0; i < hdr.num_chunks; i++) {
-		uint32_t got_crc;
-
-		if (read_full(pfd, &rh, (int)sizeof(rh)) != (int)sizeof(rh) ||
-		    rh.len == 0 || rh.len > UPD_CHUNK_SIZE ||
-		    read_full(pfd, ctx->chunk_buf, (int)rh.len) != (int)rh.len) {
-			close(pfd);
-			return -1;
-		}
-		got_crc = crc32_buf(ctx->chunk_buf, (int)rh.len);
-		if (got_crc != rh.crc) {
-			close(pfd);
-			return -1;
-		}
-	}
-
-	/* Open HD00 raw read/write */
-	hfd = open_hd0_raw(ctx, O_RDWR, &info);
-	if (hfd < 0 || info.ro) {
-		if (hfd >= 0) close(hfd);
-		close(pfd);
-		return -1;
-	}
-	total_bytes = info.total_blocks * 512U;
-	total_chunks = (total_bytes + UPD_CHUNK_SIZE - 1U) / UPD_CHUNK_SIZE;
-	hashes = malloc((size_t)total_chunks * sizeof(uint32_t));
-	if (hashes && compute_hd0_sig(hfd, info.base_block, ctx->io_buf, &sig1, &sig2) == 0 &&
-	    load_hash_cache(ctx, total_chunks, sig1, sig2, hashes) == 0) {
-		have_hashes = 1;
-	}
-
-	/* Pass 2: Write verified chunks to HD00 */
-	if (lseek(pfd, (off_t)sizeof(hdr), SEEK_SET) < 0) {
-		free(hashes);
-		close(hfd);
-		close(pfd);
-		return -1;
-	}
-	for (i = 0; i < hdr.num_chunks; i++) {
-		off_t dst_off;
-
-		if (read_full(pfd, &rh, (int)sizeof(rh)) != (int)sizeof(rh) ||
-		    read_full(pfd, ctx->chunk_buf, (int)rh.len) != (int)rh.len) {
-			free(hashes);
-			close(hfd);
-			close(pfd);
-			return -1;
-		}
-		dst_off = (off_t)rh.chunk_idx * UPD_CHUNK_SIZE;
-		if (lseek(hfd, dst_off, SEEK_SET) < 0 ||
-		    write_full(hfd, ctx->chunk_buf, (int)rh.len) != 0) {
-			free(hashes);
-			close(hfd);
-			close(pfd);
-			return -1;
-		}
-		if (have_hashes && rh.chunk_idx < total_chunks)
-			hashes[rh.chunk_idx] = rh.crc;
-		emit_prog(ctx, "Writing HD00... DO NOT POWER OFF", i + 1, hdr.num_chunks);
-	}
-
-	if (have_hashes &&
-	    compute_hd0_sig(hfd, info.base_block, ctx->io_buf, &sig1, &sig2) == 0) {
-		save_hash_cache(ctx, total_chunks, sig1, sig2, hashes);
-	}
-	free(hashes);
-	close(hfd);
-	close(pfd);
-	unlink(ppath);
-	sync();
-	ctx->commit_pending = 0;
-	return 0;
-}
-
-/* ---- Streaming steps ---- */
+/* ---- Streaming step ---- */
 
 static void step_recv_app(struct upd_ctx *ctx)
 {
@@ -1469,58 +959,6 @@ static void step_recv_app(struct upd_ctx *ctx)
 			emit_log(ctx, msg);
 		}
 		close_active_transfer(ctx, 0);
-		ctx->state = UPD_CONNECTED;
-		ctx->dirty = 1;
-	}
-}
-
-static void step_recv_chunk(struct upd_ctx *ctx)
-{
-	uint32_t rem = ctx->cur_chunk_len - ctx->cur_chunk_got;
-	ssize_t n = recv(ctx->client_fd, ctx->chunk_buf + ctx->cur_chunk_got, rem, 0);
-
-	if (n < 0) {
-		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-			return;
-		drop_client(ctx);
-		return;
-	}
-	if (n == 0) {
-		drop_client(ctx);
-		return;
-	}
-	ctx->cur_chunk_got += (uint32_t)n;
-	if (ctx->cur_chunk_got < ctx->cur_chunk_len)
-		return;
-
-	{
-		uint32_t got_crc = crc32_buf(ctx->chunk_buf, (int)ctx->cur_chunk_len);
-		struct pkg_rec_hdr rh;
-		char ok_line[24], hex[10];
-
-		if (got_crc != ctx->cur_chunk_expect_crc) {
-			send_err(ctx->client_fd, "crc mismatch");
-			ctx->state = UPD_CONNECTED;
-			ctx->dirty = 1;
-			return;
-		}
-		rh.chunk_idx = ctx->cur_chunk_idx;
-		rh.len = ctx->cur_chunk_len;
-		rh.crc = got_crc;
-		if (write_full(ctx->pkg_fd, &rh, (int)sizeof(rh)) != 0 ||
-		    write_full(ctx->pkg_fd, ctx->chunk_buf, (int)ctx->cur_chunk_len) != 0) {
-			send_err(ctx->client_fd, "stage write");
-			ctx->state = UPD_CONNECTED;
-			ctx->dirty = 1;
-			return;
-		}
-		ctx->stage_received_chunks++;
-		ctx->bytes_done = ctx->stage_received_chunks;
-		ctx->bytes_total = ctx->stage_expected_chunks;
-		u32_to_hex8(got_crc, hex);
-		str_set(ok_line, sizeof(ok_line), "OK ");
-		str_cat(ok_line, sizeof(ok_line), hex);
-		send_line(ctx->client_fd, ok_line);
 		ctx->state = UPD_CONNECTED;
 		ctx->dirty = 1;
 	}
@@ -1604,11 +1042,8 @@ int upd_init(struct upd_ctx *ctx, int port, const char *pin,
 	ctx->udp_fd = -1;
 	ctx->client_fd = -1;
 	ctx->file_fd = -1;
-	ctx->pkg_fd = -1;
 	ctx->port = port > 0 ? port : UPD_DEFAULT_PORT;
 	ctx->apps_dir = "/apps";
-	ctx->root_dir = "/root";
-	ctx->hd0_path = "/dev/hd0";
 	ctx->log_cb = log_cb;
 	ctx->prog_cb = prog_cb;
 	ctx->apps_reload_cb = apps_reload_cb;
@@ -1690,12 +1125,14 @@ int upd_step(struct upd_ctx *ctx, fd_set *rfds, fd_set *wfds)
 		int fd = accept(ctx->listen_fd, (struct sockaddr *)&peer, &plen);
 
 		if (fd >= 0) {
-			if (ctx->client_fd >= 0 || ctx->commit_pending) {
+			if (ctx->client_fd >= 0) {
 				send_err(fd, "busy");
 				close(fd);
 			} else {
 				char msg[64];
+				int nodelay = 1;
 
+				setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 				set_nonblock(fd);
 				ctx->client_fd = fd;
 				ctx->state = UPD_CONNECTED;
@@ -1715,8 +1152,6 @@ int upd_step(struct upd_ctx *ctx, fd_set *rfds, fd_set *wfds)
 	if (ctx->client_fd >= 0 && FD_ISSET(ctx->client_fd, rfds)) {
 		if (ctx->state == UPD_RECV_APP)
 			step_recv_app(ctx);
-		else if (ctx->state == UPD_RECV_CHUNK)
-			step_recv_chunk(ctx);
 		else if (ctx->state == UPD_CONNECTED)
 			step_command_read(ctx);
 	}

@@ -4,24 +4,24 @@ nugupdate.py: Host-side Web UI and CLI for mac68k-linux "Network Update" (NUGUPD
 
 Zero external dependencies (Python 3 standard library only).
 Reads HD20_apps*.hda (FAT32) directly in pure Python — no hdiutil mounting needed.
-Reads HD00_nugget_linux*.hda directly and diffs 16 KB chunks against the Mac.
+Compares CRC32 hashes against the Mac and uploads only new or changed apps,
+then refreshes NugDesk live with no reboot required.
 
 Usage:
   python3 tools/nugupdate.py                                  # Launch local Web UI
   python3 tools/nugupdate.py gui [--port 8766]                # Launch local Web UI
   python3 tools/nugupdate.py discover                         # Find Macs on LAN
   python3 tools/nugupdate.py apps <host> [HD20_apps.hda]      # Diff & update apps
-  python3 tools/nugupdate.py os <host> [HD00_nugget_linux.hda]# Diff, stage & flash OS
 """
 import argparse
 import http.server
-import io
 import json
 import os
+import re
 import socket
 import socketserver
 import struct
-import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -31,11 +31,9 @@ import zlib
 
 DEFAULT_PORT = 4269
 DEFAULT_WEB_PORT = 8766
-CHUNK_SIZE = 16384
-IO_CHUNK = 4096
+IO_CHUNK = 8192
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DEFAULT_OS_IMG = os.path.join(REPO_ROOT, "disk_images", "HD00_nugget_linux.hda")
 DEFAULT_APPS_IMG = os.path.join(REPO_ROOT, "disk_images", "HD20_apps.hda")
 
 SKIP_NAMES = {
@@ -84,7 +82,6 @@ class Fat32Image:
         if len(sec0) < 512 or sec0[510:512] != b"\x55\xaa":
             raise NugUpdateError("Not a valid MBR/FAT32 disk image (missing 0x55AA signature)")
 
-        # Check if sector 0 is directly a FAT32 VBR or an MBR with partition table
         part_off = 0
         if sec0[82:90] != b"FAT32   ":
             found = None
@@ -184,7 +181,7 @@ class Fat32Image:
                 if attr == 0x0F:
                     lfn_parts.append(self._lfn_part(ent))
                     continue
-                if attr & 0x08:  # Volume label
+                if attr & 0x08:
                     lfn_parts.clear()
                     continue
                 if lfn_parts:
@@ -204,17 +201,13 @@ class Fat32Image:
                 size = struct.unpack_from("<I", ent, 28)[0]
                 rel = f"{prefix}/{name}" if prefix else name
 
-                if attr & 0x10:  # Directory
+                if attr & 0x10:
                     if clus >= 2:
                         walk(clus, rel)
                 else:
                     data = self.read_cluster_chain(clus, size=size)
                     crc = f"{zlib.crc32(data) & 0xffffffff:08x}"
-                    files[rel] = {
-                        "size": size,
-                        "crc": crc,
-                        "cluster": clus,
-                    }
+                    files[rel] = {"size": size, "crc": crc, "cluster": clus}
 
         walk(self.root_cluster, "")
         return files
@@ -223,46 +216,58 @@ class Fat32Image:
         return self.read_cluster_chain(meta["cluster"], size=meta["size"])
 
 
-# ---- HD00 Image Validation & Chunk Hashing ----
-
-def validate_hd00_image(path):
-    """Validate Apple DDM + APM header on an HD00 .hda file and return (size, chunk_crcs)."""
-    size = os.path.getsize(path)
-    if size < 100 * 512 or size % 512 != 0:
-        raise NugUpdateError("HD00 image must be a multiple of 512 bytes and at least 50 KB")
-    with open(path, "rb") as fp:
-        ddm = fp.read(512)
-        pm1 = fp.read(512)
-        if ddm[:2] != b"ER":
-            raise NugUpdateError("Not a valid HD00 .hda image (missing Apple DDM 'ER' signature)")
-        if pm1[:2] != b"PM":
-            raise NugUpdateError("Not a valid HD00 .hda image (missing Apple Partition Map 'PM')")
-        fp.seek(0)
-        hashes = []
-        while True:
-            buf = fp.read(CHUNK_SIZE)
-            if not buf:
-                break
-            hashes.append(f"{zlib.crc32(buf) & 0xffffffff:08x}")
-    return size, hashes
-
-
 # ---- UDP Discovery & NUGUPD v1 TCP Client ----
+
+def _broadcast_targets():
+    targets = ["255.255.255.255", "127.0.0.1"]
+    try:
+        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"broadcast\s+(\d+\.\d+\.\d+\.\d+)", out):
+            bcast = m.group(1)
+            if bcast not in targets:
+                targets.insert(0, bcast)
+    except Exception:
+        pass
+    try:
+        arp = subprocess.check_output(["arp", "-an"], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-f:]+)", arp, re.I):
+            ip, mac = m.group(1), m.group(2).lower()
+            if mac in ("ff:ff:ff:ff:ff:ff", "(incomplete)"):
+                continue
+            if ip.startswith(("224.", "239.", "127.")) or ip.endswith(".255"):
+                continue
+            if ip not in targets:
+                targets.append(ip)
+    except Exception:
+        pass
+    return targets
+
 
 def discover_macs(port=DEFAULT_PORT, timeout=1.5):
     """Broadcast UDP NUGUPD? and collect replies from Macs on the LAN."""
     found = {}
+    targets = _broadcast_targets()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("", 0))
         sock.settimeout(0.25)
-        for target in ("255.255.255.255", "127.0.0.1"):
-            try:
-                sock.sendto(b"NUGUPD?\n", (target, port))
-            except OSError:
-                pass
-        deadline = time.monotonic() + timeout
+
+        def send_probes():
+            for target in targets:
+                try:
+                    sock.sendto(b"NUGUPD?\n", (target, port))
+                except OSError:
+                    pass
+
+        send_probes()
+        sent_retry = False
+        start = time.monotonic()
+        deadline = start + timeout
         while time.monotonic() < deadline:
+            if not sent_retry and time.monotonic() - start >= 0.45:
+                send_probes()
+                sent_retry = True
             try:
                 data, addr = sock.recvfrom(512)
             except socket.timeout:
@@ -288,9 +293,9 @@ def discover_macs(port=DEFAULT_PORT, timeout=1.5):
 
 
 class NugUpdateClient:
-    """Persistent TCP client for NUGUPD v1."""
+    """Persistent TCP client for NUGUPD v1 (Apps)."""
 
-    def __init__(self, host, port=DEFAULT_PORT, pin=None, timeout=120.0):
+    def __init__(self, host, port=DEFAULT_PORT, pin=None, timeout=60.0):
         self.host = host
         self.port = int(port)
         self.pin = pin
@@ -301,6 +306,7 @@ class NugUpdateClient:
 
     def connect(self):
         self.sock = socket.create_connection((self.host, self.port), timeout=15.0)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock.settimeout(self.timeout)
         self.rfile = self.sock.makefile("rb", buffering=0)
         try:
@@ -371,8 +377,6 @@ class NugUpdateClient:
             raise NugUpdateError(resp[4:])
         return resp
 
-    # -- Apps commands --
-
     def apps_manifest(self, verify=False, include_hidden=False):
         if include_hidden and verify:
             cmd = "APPS_MANIFEST all verify"
@@ -420,69 +424,6 @@ class NugUpdateClient:
     def apps_finish(self):
         self._cmd("APPS_FINISH")
 
-    # -- OS commands --
-
-    def os_info(self):
-        resp = self._cmd("OS_INFO")
-        parts = resp.split()
-        if len(parts) < 6 or parts[0] != "OK":
-            raise NugUpdateError(f"Bad OS_INFO reply: {resp}")
-        return {
-            "total_bytes": int(parts[1]),
-            "base_block": int(parts[2]),
-            "hfs_blocks": int(parts[3]),
-            "ro": parts[4] == "1",
-            "chunk_size": int(parts[5]),
-        }
-
-    def os_hashes(self, force=False):
-        cmd = "OS_HASHES force" if force else "OS_HASHES"
-        resp = self._cmd(cmd)
-        parts = resp.split()
-        if len(parts) < 3 or parts[0] != "OK":
-            raise NugUpdateError(f"Bad OS_HASHES reply: {resp}")
-        count = int(parts[1])
-        source = parts[2]
-        hashes = [self._read_line().strip().lower() for _ in range(count)]
-        return hashes, source
-
-    def os_stage_begin(self, num_chunks, image_size):
-        self._cmd(f"OS_STAGE_BEGIN {num_chunks} {image_size}")
-
-    def os_stage_chunk(self, chunk_idx, data):
-        crc = f"{zlib.crc32(data) & 0xffffffff:08x}"
-        resp = self._cmd(f"OS_STAGE_CHUNK {chunk_idx} {len(data)} {crc}")
-        if resp != "READY":
-            raise NugUpdateError(f"Expected READY, got: {resp}")
-        off = 0
-        while off < len(data):
-            self.sock.sendall(data[off:off + IO_CHUNK])
-            off += IO_CHUNK
-        ok_line = self._read_line()
-        if ok_line.startswith("ERR "):
-            raise NugUpdateError(ok_line[4:])
-        if not ok_line.startswith("OK "):
-            raise NugUpdateError(f"Unexpected OS_STAGE_CHUNK reply: {ok_line}")
-
-    def os_commit(self):
-        resp = self._cmd("OS_COMMIT")
-        if not resp.startswith("OK"):
-            raise NugUpdateError(f"OS_COMMIT failed: {resp}")
-        # Mac closes connection and applies update + reboots
-        try:
-            self.rfile.close()
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
-        self.sock = None
-        self.rfile = None
-
-    def sync(self):
-        self._cmd("SYNC")
-
 
 # ---- Local Web UI Server ----
 
@@ -491,7 +432,7 @@ WEB_UI_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Network Update — mac68k-linux</title>
+<title>Network Update — mac68k-linux Apps</title>
 <style>
   :root {
     --bg: #eef0f2;
@@ -501,7 +442,6 @@ WEB_UI_HTML = r"""<!doctype html>
     --line: #1a1a1a;
     --soft: #d9dde2;
     --ok: #1b6e35;
-    --warn: #8a4b00;
     --del: #a01818;
   }
   * { box-sizing: border-box; }
@@ -527,12 +467,8 @@ WEB_UI_HTML = r"""<!doctype html>
   button:hover { background: #f0f0f0; }
   button.primary { background: #111; color: #fff; }
   button.primary:hover { background: #333; }
-  button.danger { background: #a01818; color: #fff; border-color: #a01818; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
-  .grid {
-    max-width: 1120px; margin: 20px auto; padding: 0 18px;
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px;
-  }
+  .wrap { max-width: 780px; margin: 22px auto; padding: 0 18px; display: flex; flex-direction: column; gap: 16px; }
   .card {
     background: var(--card); border: 1.5px solid var(--line); border-radius: 6px;
     padding: 18px; display: flex; flex-direction: column; gap: 12px;
@@ -543,11 +479,9 @@ WEB_UI_HTML = r"""<!doctype html>
   .summary {
     border: 1px solid var(--soft); background: #f8f9fb; border-radius: 4px;
     padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
-    line-height: 1.5;
+    line-height: 1.5; white-space: pre-wrap;
   }
-  .diff-list {
-    max-height: 260px; overflow-y: auto; border: 1px solid var(--soft); border-radius: 4px;
-  }
+  .diff-list { max-height: 300px; overflow-y: auto; border: 1px solid var(--soft); border-radius: 4px; }
   .diff-list table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .diff-list th, .diff-list td { padding: 6px 8px; border-bottom: 1px solid var(--soft); text-align: left; }
   .diff-list th { background: #f4f5f7; position: sticky; top: 0; }
@@ -560,9 +494,6 @@ WEB_UI_HTML = r"""<!doctype html>
   .pill.del { background: #fde4e4; color: var(--del); }
   .bar { height: 10px; border: 1px solid var(--line); border-radius: 3px; background: #fff; overflow: hidden; }
   .bar > div { height: 100%; background: #111; width: 0%; transition: width .15s; }
-  .log-box {
-    max-width: 1120px; margin: 0 auto 24px; padding: 0 18px;
-  }
   .log-inner {
     background: var(--card); border: 1.5px solid var(--line); border-radius: 6px;
     padding: 10px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
@@ -583,30 +514,13 @@ WEB_UI_HTML = r"""<!doctype html>
   </div>
 </header>
 
-<div class="grid">
-  <!-- Card 1: OS Update -->
-  <section class="card">
-    <h2>Update OS <span class="badge">HD00 → Reboots Mac</span></h2>
-    <p class="sub">Choose an <code>HD00_nugget_linux.hda</code> image. Only changed 16 KB blocks are staged to <code>/root</code>, verified, flashed to HD00, and rebooted.</p>
-    <div class="btn-row">
-      <button id="pickOsBtn" class="primary" disabled>Update OS (Choose .hda)</button>
-      <button id="defaultOsBtn" style="display:none" disabled>Use disk_images/HD00</button>
-      <input type="file" id="osFileInput" accept=".hda,.dsk,.img" style="display:none">
-    </div>
-    <div class="summary" id="osSummary">Connect to your Mac, then choose an HD00 .hda image to compare.</div>
-    <div class="bar"><div id="osBar"></div></div>
-    <div class="btn-row">
-      <button id="applyOsBtn" class="primary" disabled>Stage, Apply OS &amp; Reboot</button>
-    </div>
-  </section>
-
-  <!-- Card 2: Apps Update -->
+<div class="wrap">
   <section class="card">
     <h2>Add / Update Apps <span class="badge">HD20 → Live, No Reboot</span></h2>
     <p class="sub">Choose an <code>HD20_apps.hda</code> image. Only new or changed apps (by CRC32 hash) are uploaded, then NugDesk refreshes immediately.</p>
     <div class="btn-row">
       <button id="pickAppsBtn" class="primary" disabled>Add / Update Apps (Choose .hda)</button>
-      <button id="defaultAppsBtn" style="display:none" disabled>Use disk_images/HD20</button>
+      <button id="defaultAppsBtn" style="display:none" disabled>Use disk_images/HD20_apps.hda</button>
       <input type="file" id="appsFileInput" accept=".hda,.img" style="display:none">
     </div>
     <label style="font-size:12.5px;display:flex;align-items:center;gap:6px">
@@ -615,7 +529,7 @@ WEB_UI_HTML = r"""<!doctype html>
     <div class="summary" id="appsSummary">Connect to your Mac, then choose an HD20_apps.hda image to compare.</div>
     <div class="diff-list" id="appsDiffWrap" style="display:none">
       <table>
-        <thead><tr><th style="width:28px"></th><th style="width:68px">Status</th><th>App / Path</th><th style="width:80px">Size</th></tr></thead>
+        <thead><tr><th style="width:28px"></th><th style="width:74px">Status</th><th>App / Path</th><th style="width:84px">Size</th></tr></thead>
         <tbody id="appsDiffRows"></tbody>
       </table>
     </div>
@@ -624,21 +538,13 @@ WEB_UI_HTML = r"""<!doctype html>
       <button id="applyAppsBtn" class="primary" disabled>Apply Selected App Updates</button>
     </div>
   </section>
-</div>
 
-<div class="log-box">
   <div class="log-inner" id="logBox">Ready. Launch "Network Update" on your Mac, then click Scan LAN or Connect.</div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = {
-  connected: false,
-  osPlan: null,
-  appsPlan: null,
-  hasDefaultOs: false,
-  hasDefaultApps: false,
-};
+const state = { connected: false, appsPlan: null };
 
 function log(msg) {
   const box = $("logBox");
@@ -663,29 +569,19 @@ function setConnectedUI(on, info) {
   state.connected = on;
   $("connBtn").textContent = on ? "Disconnect" : "Connect";
   $("macBadge").textContent = on ? `${info.hostname} (${info.arch})` : "Disconnected";
-  $("pickOsBtn").disabled = !on;
   $("pickAppsBtn").disabled = !on;
-  $("defaultOsBtn").disabled = !on;
   $("defaultAppsBtn").disabled = !on;
   if (!on) {
-    state.osPlan = null;
     state.appsPlan = null;
-    $("applyOsBtn").disabled = true;
     $("applyAppsBtn").disabled = true;
+    $("appsDiffWrap").style.display = "none";
   }
 }
 
 async function initDefaults() {
   try {
     const res = await api("/api/defaults");
-    if (res.os_exists) {
-      state.hasDefaultOs = true;
-      $("defaultOsBtn").style.display = "";
-    }
-    if (res.apps_exists) {
-      state.hasDefaultApps = true;
-      $("defaultAppsBtn").style.display = "";
-    }
+    if (res.apps_exists) $("defaultAppsBtn").style.display = "";
   } catch (e) {}
 }
 
@@ -745,76 +641,6 @@ async function toggleConnect() {
     log("Connect failed: " + e.message);
   }
 }
-
-// ---- OS Update ----
-
-async function analyzeOS(fileObj, useDefault) {
-  $("osSummary").textContent = "Analyzing HD00 image and comparing chunk hashes with Mac...";
-  $("applyOsBtn").disabled = true;
-  $("osBar").style.width = "0%";
-  try {
-    let res;
-    if (useDefault) {
-      res = await api("/api/os/analyze?default=1", { method: "POST" });
-    } else {
-      res = await api("/api/os/analyze?name=" + encodeURIComponent(fileObj.name), {
-        method: "POST",
-        body: fileObj
-      });
-    }
-    state.osPlan = res;
-    const pctSaved = res.total_chunks > 0
-      ? Math.round(((res.total_chunks - res.changed_chunks) / res.total_chunks) * 100)
-      : 0;
-    $("osSummary").textContent =
-      `Image: ${res.name} (${fmtSize(res.image_size)})\n` +
-      `Mac HD00: ${fmtSize(res.mac_hd0_bytes)} (${res.hash_source} hashes)\n` +
-      `Diff: ${res.changed_chunks} / ${res.total_chunks} chunks changed ` +
-      `(${fmtSize(res.transfer_bytes)} to transfer, ${pctSaved}% skipped)`;
-    $("applyOsBtn").disabled = res.changed_chunks === 0;
-    if (res.changed_chunks === 0) log("OS is already up to date (0 chunks changed).");
-    else log(`OS diff ready: ${res.changed_chunks} changed chunks (${fmtSize(res.transfer_bytes)}).`);
-  } catch (e) {
-    $("osSummary").textContent = "Error: " + e.message;
-    log("OS analyze failed: " + e.message);
-  }
-}
-
-async function applyOS() {
-  if (!state.osPlan) return;
-  if (!confirm(`Stage ${state.osPlan.changed_chunks} changed chunks (${fmtSize(state.osPlan.transfer_bytes)}) to Mac, flash HD00, and reboot?`))
-    return;
-  $("applyOsBtn").disabled = true;
-  $("pickOsBtn").disabled = true;
-  $("osBar").style.width = "10%";
-  log("Staging changed OS chunks to Mac /root...");
-  const poll = setInterval(async () => {
-    try {
-      const st = await api("/api/status");
-      if (st.os_total > 0) {
-        const pct = Math.round((st.os_done / st.os_total) * 100);
-        $("osBar").style.width = pct + "%";
-        $("osSummary").textContent = st.os_msg;
-      }
-    } catch (e) {}
-  }, 400);
-  try {
-    const res = await api("/api/os/apply", { method: "POST" });
-    clearInterval(poll);
-    $("osBar").style.width = "100%";
-    $("osSummary").textContent = res.message;
-    log(res.message);
-    setConnectedUI(false);
-  } catch (e) {
-    clearInterval(poll);
-    $("osSummary").textContent = "OS Update failed: " + e.message;
-    log("OS Update failed: " + e.message);
-    $("applyOsBtn").disabled = false;
-    $("pickOsBtn").disabled = false;
-  }
-}
-
-// ---- Apps Update ----
 
 function renderAppsDiff() {
   const p = state.appsPlan;
@@ -934,11 +760,6 @@ async function applyApps() {
 
 $("scanBtn").onclick = scanLAN;
 $("connBtn").onclick = toggleConnect;
-$("pickOsBtn").onclick = () => $("osFileInput").click();
-$("osFileInput").onchange = e => { if (e.target.files[0]) analyzeOS(e.target.files[0], false); e.target.value = ""; };
-$("defaultOsBtn").onclick = () => analyzeOS(null, true);
-$("applyOsBtn").onclick = applyOS;
-
 $("pickAppsBtn").onclick = () => $("appsFileInput").click();
 $("appsFileInput").onchange = e => { if (e.target.files[0]) analyzeApps(e.target.files[0], false); e.target.value = ""; };
 $("defaultAppsBtn").onclick = () => analyzeApps(null, true);
@@ -956,34 +777,16 @@ class WebSession:
     def __init__(self):
         self.lock = threading.Lock()
         self.client = None
-        self.os_tmp = None
-        self.os_path = None
-        self.os_name = None
-        self.os_size = 0
-        self.os_changed_indices = []
         self.apps_tmp = None
         self.apps_path = None
         self.apps_name = None
         self.apps_files = {}
-        self.progress = {
-            "os_done": 0, "os_total": 0, "os_msg": "",
-            "apps_done": 0, "apps_total": 0, "apps_msg": "",
-        }
+        self.progress = {"apps_done": 0, "apps_total": 0, "apps_msg": ""}
 
     def disconnect(self):
         if self.client:
             self.client.close()
             self.client = None
-
-    def set_os_file(self, path, name, is_tmp):
-        if self.os_tmp and os.path.exists(self.os_tmp):
-            try:
-                os.unlink(self.os_tmp)
-            except OSError:
-                pass
-        self.os_tmp = path if is_tmp else None
-        self.os_path = path
-        self.os_name = name
 
     def set_apps_file(self, path, name, is_tmp):
         if self.apps_tmp and os.path.exists(self.apps_tmp):
@@ -1033,10 +836,7 @@ def make_handler(session):
                 self.wfile.write(body)
                 return
             if parsed.path == "/api/defaults":
-                self._send_json(200, {
-                    "os_exists": os.path.isfile(DEFAULT_OS_IMG),
-                    "apps_exists": os.path.isfile(DEFAULT_APPS_IMG),
-                })
+                self._send_json(200, {"apps_exists": os.path.isfile(DEFAULT_APPS_IMG)})
                 return
             if parsed.path == "/api/discover":
                 self._send_json(200, {"macs": discover_macs()})
@@ -1065,76 +865,6 @@ def make_handler(session):
                     with session.lock:
                         session.disconnect()
                     self._send_json(200, {"ok": True})
-                    return
-
-                if parsed.path == "/api/os/analyze":
-                    use_default = qs.get("default", ["0"])[0] == "1"
-                    if use_default:
-                        path = DEFAULT_OS_IMG
-                        name = os.path.basename(path)
-                        is_tmp = False
-                    else:
-                        path = self._read_body_to_tempfile()
-                        name = qs.get("name", ["HD00.hda"])[0]
-                        is_tmp = True
-
-                    img_size, local_hashes = validate_hd00_image(path)
-                    with session.lock:
-                        if not session.client:
-                            raise NugUpdateError("Not connected to Mac")
-                        info = session.client.os_info()
-                        if info["ro"]:
-                            raise NugUpdateError("Mac HD00 is read-only")
-                        if img_size > info["total_bytes"]:
-                            raise NugUpdateError(
-                                f"Image ({img_size} B) is larger than Mac HD00 ({info['total_bytes']} B)"
-                            )
-                        mac_hashes, source = session.client.os_hashes()
-                        changed = [
-                            i for i, h in enumerate(local_hashes)
-                            if i >= len(mac_hashes) or mac_hashes[i] != h
-                        ]
-                        session.set_os_file(path, name, is_tmp)
-                        session.os_size = img_size
-                        session.os_changed_indices = changed
-                        transfer_bytes = sum(
-                            min(CHUNK_SIZE, img_size - i * CHUNK_SIZE) for i in changed
-                        )
-                    self._send_json(200, {
-                        "name": name,
-                        "image_size": img_size,
-                        "mac_hd0_bytes": info["total_bytes"],
-                        "hash_source": source,
-                        "total_chunks": len(local_hashes),
-                        "changed_chunks": len(changed),
-                        "transfer_bytes": transfer_bytes,
-                    })
-                    return
-
-                if parsed.path == "/api/os/apply":
-                    with session.lock:
-                        if not session.client or not session.os_path:
-                            raise NugUpdateError("No OS update staged")
-                        changed = list(session.os_changed_indices)
-                        img_size = session.os_size
-                        session.progress["os_done"] = 0
-                        session.progress["os_total"] = len(changed)
-                        session.progress["os_msg"] = f"Staging 0 / {len(changed)} chunks..."
-                        session.client.os_stage_begin(len(changed), img_size)
-                        with open(session.os_path, "rb") as fp:
-                            for n, idx in enumerate(changed, 1):
-                                fp.seek(idx * CHUNK_SIZE)
-                                want = min(CHUNK_SIZE, img_size - idx * CHUNK_SIZE)
-                                data = fp.read(want)
-                                session.client.os_stage_chunk(idx, data)
-                                session.progress["os_done"] = n
-                                session.progress["os_msg"] = f"Staged {n} / {len(changed)} chunks..."
-                        session.progress["os_msg"] = "Committing to HD00 & rebooting Mac..."
-                        session.client.os_commit()
-                        session.client = None
-                    self._send_json(200, {
-                        "message": f"Staged {len(changed)} chunks OK. Mac is flashing HD00 and rebooting now!"
-                    })
                     return
 
                 if parsed.path == "/api/apps/analyze":
@@ -1244,14 +974,12 @@ def run_gui(web_port, open_browser=True):
         srv.server_close()
 
 
-# ---- CLI ----
-
 def cmd_apps(args):
     img_path = args.image or DEFAULT_APPS_IMG
     with Fat32Image(img_path) as img:
-        local_files = img.list_files()
+        local_files = img.list_files(include_hidden=args.all)
         with NugUpdateClient(args.host, args.port, args.pin) as cli:
-            remote_files = cli.apps_manifest(verify=args.verify)
+            remote_files = cli.apps_manifest(verify=args.verify, include_hidden=args.all)
             to_put = [
                 rel for rel, meta in sorted(local_files.items())
                 if rel not in remote_files
@@ -1271,39 +999,8 @@ def cmd_apps(args):
             print("Apps updated & NugDesk refreshed.")
 
 
-def cmd_os(args):
-    img_path = args.image or DEFAULT_OS_IMG
-    img_size, local_hashes = validate_hd00_image(img_path)
-    with NugUpdateClient(args.host, args.port, args.pin) as cli:
-        info = cli.os_info()
-        if info["ro"]:
-            raise NugUpdateError("Mac HD00 is read-only")
-        if img_size > info["total_bytes"]:
-            raise NugUpdateError(f"Image ({img_size} B) exceeds HD00 ({info['total_bytes']} B)")
-        mac_hashes, source = cli.os_hashes(force=args.force_scan)
-        changed = [
-            i for i, h in enumerate(local_hashes)
-            if i >= len(mac_hashes) or mac_hashes[i] != h
-        ]
-        xfer_b = sum(min(CHUNK_SIZE, img_size - i * CHUNK_SIZE) for i in changed)
-        print(f"OS diff ({source} hashes): {len(changed)} / {len(local_hashes)} chunks changed ({xfer_b} B)")
-        if not changed:
-            print("OS is already up to date.")
-            return
-        cli.os_stage_begin(len(changed), img_size)
-        with open(img_path, "rb") as fp:
-            for n, idx in enumerate(changed, 1):
-                fp.seek(idx * CHUNK_SIZE)
-                want = min(CHUNK_SIZE, img_size - idx * CHUNK_SIZE)
-                cli.os_stage_chunk(idx, fp.read(want))
-                if n % 10 == 0 or n == len(changed):
-                    print(f"  Staged {n}/{len(changed)} chunks...")
-        cli.os_commit()
-        print("OS update committed! Mac is flashing HD00 and rebooting.")
-
-
 def main():
-    ap = argparse.ArgumentParser(description="Host Web UI and CLI for mac68k-linux Network Update")
+    ap = argparse.ArgumentParser(description="Host Web UI and CLI for mac68k-linux Network Update (Apps)")
     sub = ap.add_subparsers(dest="cmd")
 
     p_gui = sub.add_parser("gui", help="Launch local Web UI")
@@ -1318,14 +1015,8 @@ def main():
     p_apps.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_apps.add_argument("--pin")
     p_apps.add_argument("--verify", action="store_true")
+    p_apps.add_argument("--all", action="store_true", help="Include hidden dirs (.nugcc/)")
     p_apps.add_argument("--delete", action="store_true")
-
-    p_os = sub.add_parser("os", help="Diff, stage & flash OS from HD00_nugget_linux.hda")
-    p_os.add_argument("host")
-    p_os.add_argument("image", nargs="?")
-    p_os.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p_os.add_argument("--pin")
-    p_os.add_argument("--force-scan", action="store_true")
 
     args = ap.parse_args()
     if args.cmd in (None, "gui"):
@@ -1338,8 +1029,6 @@ def main():
             print(f"{m['ip']}:{m['port']}  {m['hostname']} ({m['arch']}) pin={'yes' if m['pin_required'] else 'no'}")
     elif args.cmd == "apps":
         cmd_apps(args)
-    elif args.cmd == "os":
-        cmd_os(args)
 
 
 if __name__ == "__main__":

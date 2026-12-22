@@ -2848,7 +2848,8 @@ int main(int argc, char **argv)
 		return 1;
 	/* (the application menu's About) */
 	nug_about("Scribble\n"
-		  "A paint program. Part of Nugget Linux.");
+		  "A paint program. Part of mac68k Linux.\n"
+		  ":)");
 	/* the canvas: on whole u16s (Edit > Canvas Size, or a picture's own) */
 	cw = nug_screen_w >= 700 ? 400 : 352;
 	ch = nug_screen_h >= 360 ? 224 : 200;

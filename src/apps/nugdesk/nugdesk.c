@@ -3480,7 +3480,7 @@ static void build_menu_desk(int which)
 	if (which == 0) {
 		int maxrun;
 
-		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
+		add_mitem("About mac68k Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 		add_mitem("", A_NONE, 0, 0);
 		maxrun = 20 - menu_n - 5;	/* (space kept for the items below) */
@@ -5945,10 +5945,25 @@ static void about(void)
 			p++;
 		ram = (hexnum(p) + 0x5900) / 1024;
 	}
-	strcpy(a->lines[0], "Nugget Linux 68K 0.6");
+	strcpy(a->lines[0], "mac68k Linux 0.6");
 	p = put_str(a->lines[3], "Computer: ");
 	p = put_str(p, mac_model());
-	put_str(p, ", Motorola 68000 at 7.83 MHz");
+	{
+		char *ci = slurp("/proc/cpuinfo");
+		int is_020 = strstr(ci, "68020") != NULL;
+		int is_radius = strstr(ci, "Radius") != NULL;
+		int has_fpu = strstr(ci, "MC68881") != NULL || strstr(ci, "68882") != NULL;
+
+		if (is_020) {
+			p = put_str(p, ", MC68020 16 MHz");
+			if (has_fpu)
+				p = put_str(p, " + MC68881");
+			if (is_radius)
+				put_str(p, " (Radius 16)");
+		} else {
+			put_str(p, ", Motorola 68000 at 7.83 MHz");
+		}
+	}
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
 #else
 	ram = 2048;
@@ -5999,7 +6014,7 @@ static void about(void)
 			W = ABOUT_TX + str_w(a->lines[i]) + 16;
 	if (W > 500)
 		W = 500;
-	w = new_win(W, 14 + ABOUT_LINES * (font_h + 2) + 46, "About", &about_ops);
+	w = new_win(W, 14 + ABOUT_LINES * (font_h + 2) + 46, "About mac68k Linux", &about_ops);
 	if (!w) {
 		free(a);
 		return;
@@ -16701,7 +16716,7 @@ static void desk_save(struct appc *c, const u8 *pat)
 static int saver_blocked(void)
 {
 	int blocked = cap_win || dragging || sizing || drag.active || fb != scr_fb ||
-		      saver_direct_busy() || full_c || dock_edit;
+		      saver_direct_busy() || full_c || dock_edit || modal();
 	return blocked;
 }
 

@@ -1,7 +1,6 @@
 {
   "apps": {
     "actionguy": true,
-    "appmgr": true,
     "bricks": true,
     "bubbles": true,
     "calculator": true,
@@ -21,6 +20,7 @@
     "nugmud": true,
     "nugsurf": true,
     "nugterm": true,
+    "nugupdate": true,
     "nugwiki": true,
     "nugxfer": true,
     "raycast": true,

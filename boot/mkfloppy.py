@@ -311,11 +311,23 @@ def main():
     if made:
         struct.pack_into('>III', stage2, S2_PART2_OFF, d2_off, longest, build_id)
 
+    def pad_to_slot(buf, target_payload_off, align=0x10000):
+        cur = STAGE2_SIZE + len(buf)
+        want = target_payload_off if cur <= target_payload_off else ((cur + align - 1) & ~(align - 1))
+        if want > cur:
+            buf = buf + bytes(want - cur)
+        return buf, STAGE2_SIZE + len(buf)
+
     if a.root:		# (on the disk right after the kernel -- unpacked, or its stream,
-        # which must end with its size, so no padding: the kernel reads the
-        # root at any byte)
+        # which must end with its size, so no padding when packed: the kernel reads
+        # the root at any byte; unpacked HD aligns to fixed slots so differential OS
+        # updates don't shift subsequent sections)
         assert a.size and len(streams) == 1, '--root: --size, one stream'
-        struct.pack_into('>I', stage2, S2_ROOT_OFF, STAGE2_SIZE + len(part1))
+        if not a.packed:
+            part1, root_off = pad_to_slot(part1, 0x1C0000)
+        else:
+            root_off = STAGE2_SIZE + len(part1)
+        struct.pack_into('>I', stage2, S2_ROOT_OFF, root_off)
         part1 = part1 + open(a.root, 'rb').read()
     if a.kernel020:
         assert a.size and not a.packed and len(streams) == 1, '--kernel020: --size, unpacked, one stream'
@@ -325,17 +337,11 @@ def main():
         else:
             k020_raw = k020_bytes
         assert len(k020_raw) <= RAW_MAX, 'kernel020 is %d bytes, more than %d' % (len(k020_raw), RAW_MAX)
-        pad = (-len(part1)) & 511
-        if pad:
-            part1 = part1 + bytes(pad)
-        k020_off = STAGE2_SIZE + len(part1)
+        part1, k020_off = pad_to_slot(part1, 0x340000)
         part1 = part1 + k020_raw
         root020_off = 0
         if a.root020:
-            pad2 = (-len(part1)) & 511
-            if pad2:
-                part1 = part1 + bytes(pad2)
-            root020_off = STAGE2_SIZE + len(part1)
+            part1, root020_off = pad_to_slot(part1, 0x500000)
             part1 = part1 + open(a.root020, 'rb').read()
         struct.pack_into('>III', stage2, S2_K020_OFF, k020_off, len(k020_raw), root020_off)
         print('unified 68020: kernel %d bytes at payload 0x%x, rootfs at payload 0x%x'

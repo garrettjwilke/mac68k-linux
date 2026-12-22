@@ -3121,7 +3121,7 @@ static int drag_hl(void);
 #else
 #define NMENUS		2		/* triangle, Edit */
 #endif
-enum { A_NONE, A_ABOUT, A_SETTINGS, A_APPMGR, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
+enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
        A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FOCUS };
 
@@ -3132,7 +3132,6 @@ static void sdk_run(int i);
 static void sdk_wait_done(void);
 static void apps_rebuild_index(void);
 static void apps_scan_fs(void);
-static void app_mgr_open(void);
 #endif
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
@@ -24289,10 +24288,6 @@ static int sdk_dir_idx(const char *dir)
 	return nsdk_dirs++;
 }
 
-static struct win *am_win;
-
-static void am_refresh(void);
-
 static void apps_write_index(void)
 {
 	int fd, i;
@@ -24436,7 +24431,6 @@ static void apps_rebuild_index(void)
 		free(old_h);
 	}
 	apps_write_index();
-	am_refresh();
 }
 
 static void sdk_scan(void)
@@ -24497,217 +24491,6 @@ static void sdk_scan(void)
 
 	/* Fallback if .apps.idx is missing: one-time directory scan */
 	apps_scan_fs();
-}
-
-/* ---- Built-in App Manager (show/hide apps in menu, rebuild /apps/.apps.idx) ---- */
-#define AM_W		316
-#define AM_H		214
-#define AM_LX		12
-#define AM_LY		26
-#define AM_LW		276
-#define AM_LH		126
-#define AM_ROW		14
-#define AM_ROWS		(AM_LH / AM_ROW)
-#define AM_BY		182
-
-struct appmgr {
-	int sel, top;
-	char msg[48];
-};
-
-static void am_label(int i, char *out, int outsz)
-{
-	out[0] = 0;
-	cat(out, outsz, sdk_hidden[i] ? "[ ] " : "[x] ", (char *)0);
-	if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
-		cat(out, outsz, sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
-	else
-		cat(out, outsz, sdk_names[i], (char *)0);
-}
-
-static void am_btn(int x0, int y0, int x, int w, const char *t)
-{
-	fill(x0 + x, y0 + AM_BY, x0 + x + w, y0 + AM_BY + 20, WHITE);
-	rect(x0 + x, y0 + AM_BY, w, 20, BLACK);
-	text(x0 + x + (w - str_w(t)) / 2, y0 + AM_BY + (20 - font_h) / 2, t, BLACK);
-}
-
-static void am_draw(struct win *w, struct rect r)
-{
-	struct appmgr *m = w->data;
-	int x0 = w->x, y0 = w->y, i;
-	int sbx = x0 + AM_LX + AM_LW;
-
-	(void)r;
-	fill(x0, y0, x0 + w->w, y0 + w->h, WHITE);
-	text(x0 + AM_LX, y0 + 8, "Apps Menu Visibility ([x] = shown):", BLACK);
-	rect(x0 + AM_LX, y0 + AM_LY, AM_LW + SBW, AM_LH, BLACK);
-	for (i = 0; i < AM_ROWS && m->top + i < nsdk; i++) {
-		int k = m->top + i, y = y0 + AM_LY + 1 + i * AM_ROW;
-		char lab[76];
-
-		am_label(k, lab, sizeof(lab));
-		if (k == m->sel) {
-			fill(x0 + AM_LX + 1, y, sbx, y + AM_ROW, BLACK);
-			text(x0 + AM_LX + 5, y + (AM_ROW - font_h) / 2, lab, WHITE);
-		} else {
-			text(x0 + AM_LX + 5, y + (AM_ROW - font_h) / 2, lab, BLACK);
-		}
-	}
-	/* simple scrollbar */
-	fill(sbx, y0 + AM_LY + 1, sbx + 1, y0 + AM_LY + AM_LH - 1, BLACK);
-	fill(sbx + 1, y0 + AM_LY + 1, sbx + SBW - 1, y0 + AM_LY + AM_LH - 1, GRAY);
-	fill(sbx + 1, y0 + AM_LY + 1, sbx + SBW - 1, y0 + AM_LY + SBW, WHITE);
-	fill(sbx + 1, y0 + AM_LY + AM_LH - SBW, sbx + SBW - 1, y0 + AM_LY + AM_LH - 1, WHITE);
-	fill(sbx + 1, y0 + AM_LY + SBW, sbx + SBW - 1, y0 + AM_LY + SBW + 1, BLACK);
-	fill(sbx + 1, y0 + AM_LY + AM_LH - SBW - 1, sbx + SBW - 1, y0 + AM_LY + AM_LH - SBW, BLACK);
-	text(sbx + 4, y0 + AM_LY + 2, "^", BLACK);
-	text(sbx + 4, y0 + AM_LY + AM_LH - SBW + 2, "v", BLACK);
-	if (nsdk > AM_ROWS) {
-		int track = AM_LH - 2 * SBW - 16;
-		int ty = y0 + AM_LY + SBW + (track > 0 ? track * m->top / (nsdk - AM_ROWS) : 0);
-
-		fill(sbx + 2, ty, sbx + SBW - 2, ty + 14, WHITE);
-		rect(sbx + 2, ty, SBW - 4, 14, BLACK);
-	}
-	text(x0 + AM_LX, y0 + AM_LY + AM_LH + 8, m->msg, BLACK);
-	am_btn(x0, y0, 12, 92, (m->sel >= 0 && m->sel < nsdk && sdk_hidden[m->sel]) ? "Show in Menu" : "Hide in Menu");
-	am_btn(x0, y0, 112, 102, "Rebuild Index");
-	am_btn(x0, y0, 222, 82, "Open /apps");
-}
-
-static void am_toggle(struct win *w)
-{
-	struct appmgr *m = w->data;
-
-	if (m->sel < 0 || m->sel >= nsdk)
-		return;
-	sdk_hidden[m->sel] = !sdk_hidden[m->sel];
-	apps_write_index();
-	m->msg[0] = 0;
-	cat(m->msg, sizeof(m->msg), sdk_names[m->sel],
-	    sdk_hidden[m->sel] ? " hidden from menu." : " shown in menu.", (char *)0);
-	win_redraw(w);
-}
-
-static void am_click(struct win *w, int x, int y, int dbl)
-{
-	struct appmgr *m = w->data;
-
-	if (x >= AM_LX && x < AM_LX + AM_LW && y >= AM_LY && y < AM_LY + AM_LH) {
-		int k = m->top + (y - AM_LY - 1) / AM_ROW;
-
-		if (k >= 0 && k < nsdk) {
-			m->sel = k;
-			if (dbl || x < AM_LX + 24)
-				am_toggle(w);
-			else
-				win_redraw(w);
-		}
-		return;
-	}
-	if (x >= AM_LX + AM_LW && x < AM_LX + AM_LW + SBW && y >= AM_LY && y < AM_LY + AM_LH) {
-		if (y < AM_LY + SBW && m->top > 0)
-			m->top--;
-		else if (y >= AM_LY + AM_LH - SBW && m->top < nsdk - AM_ROWS)
-			m->top++;
-		else if (y < AM_LY + AM_LH / 2)
-			m->top = max(0, m->top - AM_ROWS);
-		else if (nsdk > AM_ROWS)
-			m->top = min(nsdk - AM_ROWS, m->top + AM_ROWS);
-		win_redraw(w);
-		return;
-	}
-	if (y >= AM_BY && y < AM_BY + 20) {
-		if (x >= 12 && x < 104)
-			am_toggle(w);
-		else if (x >= 112 && x < 214) {
-			char nbuf[12];
-
-			apps_rebuild_index();
-			put_num(nbuf, nsdk, 0)[0] = 0;
-			m->msg[0] = 0;
-			cat(m->msg, sizeof(m->msg), "Index rebuilt (", nbuf, " apps).", (char *)0);
-			win_redraw(w);
-		} else if (x >= 222 && x < 304) {
-			if (dicons[APPS_VOL].state == VS_UNIX)
-				folder_open(APPS_VOL, "/apps", "Apps");
-		}
-	}
-}
-
-static void am_key(struct win *w, const char *s, int n)
-{
-	struct appmgr *m = w->data;
-
-	if (n >= 3 && s[0] == 27 && s[1] == '[') {
-		if (s[2] == 'A' && m->sel > 0) {
-			m->sel--;
-			if (m->sel < m->top)
-				m->top = m->sel;
-			win_redraw(w);
-		} else if (s[2] == 'B' && m->sel + 1 < nsdk) {
-			m->sel++;
-			if (m->sel >= m->top + AM_ROWS)
-				m->top = m->sel - AM_ROWS + 1;
-			win_redraw(w);
-		}
-		return;
-	}
-	if (n >= 1 && (s[0] == ' ' || s[0] == '\r' || s[0] == '\n'))
-		am_toggle(w);
-	else if (n >= 1 && s[0] == 'W' - '@')
-		win_close(w);
-}
-
-static void am_close(struct win *w)
-{
-	free(w->data);
-	am_win = NULL;
-}
-
-static const struct win_ops am_ops = {
-	.draw = am_draw, .key = am_key, .close = am_close, .click = am_click,
-	.app = "App Manager"
-};
-
-static void am_refresh(void)
-{
-	if (am_win) {
-		struct appmgr *m = am_win->data;
-
-		if (m->sel >= nsdk)
-			m->sel = nsdk - 1;
-		if (m->top > max(0, nsdk - AM_ROWS))
-			m->top = max(0, nsdk - AM_ROWS);
-		win_redraw(am_win);
-	}
-}
-
-static void app_mgr_open(void)
-{
-	struct win *w;
-	struct appmgr *m;
-
-	if (am_win) {
-		win_present(am_win);
-		return;
-	}
-	sdk_scan();
-	w = new_win(AM_W, AM_H, "App Manager", &am_ops);
-	m = calloc(1, sizeof(*m));
-	if (!w || !m) {
-		free(w);
-		free(m);
-		return;
-	}
-	w->data = m;
-	w->flags = WF_KEYS;
-	m->sel = nsdk > 0 ? 0 : -1;
-	strcpy(m->msg, "Click checkbox or button to toggle.");
-	center_new(w);
-	am_win = w;
-	win_add(w);
 }
 
 static void sdk_run(int i)
@@ -25794,12 +25577,6 @@ static void do_mitem(int i)
 		if (!launch_sysapp("Settings", NULL))
 			settings_open();
 		break;
-#ifdef NO_HFS
-	case A_APPMGR:
-		if (!launch_sysapp("App Manager", NULL))
-			app_mgr_open();
-		break;
-#endif
 	case A_RESTART:
 		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);
 		break;

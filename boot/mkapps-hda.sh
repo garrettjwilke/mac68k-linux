@@ -174,6 +174,38 @@ done
 ) | LC_ALL=C sort > "$MNT/.apps.idx"
 
 find "$MNT" -name '._*' -delete 2>/dev/null || true
+
+# Pre-computed CRC32 manifest for instant differential Network Update diffs
+python3 - "$MNT" <<'PY'
+import os, sys, zlib
+
+root = sys.argv[1]
+entries = []
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = sorted(d for d in dirnames if d not in (".Trashes", ".Spotlight-V100", ".fseventsd"))
+    for fn in sorted(filenames):
+        if fn in (".apps.idx", ".nugupdate.manifest") or fn.startswith("._") or fn == ".DS_Store":
+            continue
+        full = os.path.join(dirpath, fn)
+        if not os.path.isfile(full):
+            continue
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        crc = 0
+        sz = 0
+        with open(full, "rb") as fp:
+            while True:
+                buf = fp.read(65536)
+                if not buf:
+                    break
+                crc = zlib.crc32(buf, crc)
+                sz += len(buf)
+        entries.append((f"{crc & 0xffffffff:08x}", sz, rel))
+
+with open(os.path.join(root, ".nugupdate.manifest"), "w", encoding="utf-8", newline="\n") as out:
+    for crc_hex, sz, rel in entries:
+        out.write(f"{crc_hex} {sz} {rel}\n")
+PY
+
 sync
 hdiutil detach "$DEV" >/dev/null
 DEV=""

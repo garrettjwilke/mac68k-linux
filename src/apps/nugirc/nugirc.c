@@ -113,6 +113,7 @@ struct buf {
 	int nmem, cmem;
 	int names_done;		/* (a 366 came: the next 353 starts again) */
 	int mdirty;		/* (to sort) */
+	int tot_rows, tot_w;	/* cached total_rows() at tot_w columns */
 };
 static struct buf bufs[MAXB];
 static int nbufs = 1;
@@ -125,7 +126,7 @@ struct view {
 	int ty0, iny, tsx, ux, usx;	/* the talk's top, the input's; x's */
 	int cur, sb, mtop;		/* the buffer; rows back; the first user */
 	int pend, full;			/* rows come in, not drawn; all of it */
-	int udirty, sdirty, tdirty;	/* the users, the status, the topic: to draw */
+	int udirty, sdirty, tdirty, idirty;	/* users, status, topic, input: to draw */
 	int thumb;			/* the talk's thumb as drawn (-2: none yet) */
 	char title[48];
 	char in[INMAX + 1];
@@ -206,8 +207,12 @@ static int total_rows(struct buf *b, int w)
 {
 	int i, t = 0;
 
+	if (b->tot_w == w)
+		return b->tot_rows;
 	for (i = 0; i < b->n; i++)
 		t += lrows(line_at(b, i), w);
+	b->tot_rows = t;
+	b->tot_w = w;
 	return t;
 }
 
@@ -431,6 +436,7 @@ static void layout(struct view *v)
 	if (v->icols > MAXC)
 		v->icols = MAXC;
 	v->ishown = 0;
+	v->idirty = 1;
 	v->thumb = -2;
 }
 
@@ -603,12 +609,13 @@ static void input_run(void *ctx, int i, int n, int inv)
 	cells(dv->win, MX + i * FW, dv->iny, dv->shown + i, n, inv);
 }
 
-static void draw_input(struct view *v)
+static void draw_input(struct view *v, int clip)
 {
 	char s[MAXC];
 	unsigned char inv[MAXC];
 	int vis = v->icols - 2;
 
+	v->idirty = 0;
 	if (vis < 2)
 		return;
 	memset(s, ' ', v->icols);
@@ -624,7 +631,11 @@ static void draw_input(struct view *v)
 		memcpy(wasinv, v->shinv, v->icols);
 		memcpy(v->shown, s, v->icols);
 		memcpy(v->shinv, inv, v->icols);
+		if (clip)
+			nug_update_begin(v->win, MX, v->iny, MX + v->icols * FW, v->iny + FH);
 		nf_diff(was, wasinv, s, inv, v->icols, !v->ishown, input_run, NULL);
+		if (clip)
+			nug_update_end();
 	}
 	v->ishown = 1;
 }
@@ -659,7 +670,7 @@ static void draw_all(struct view *v)
 	draw_users(v);
 	draw_status(v);
 	draw_topic(v);
-	draw_input(v);
+	draw_input(v, 0);
 }
 
 /* what's changed, drawn (before the app waits: lines come in a batch) */
@@ -669,23 +680,28 @@ static void flush_view(struct view *v)
 
 	if (v->win < 0)
 		return;
-	m = talk_max(v);
-	if (v->sb > 0 && v->sb > m) {	/* (lines gone from the top) */
-		v->sb = m > 0 ? m : 0;
-		v->full = 1;
-	}
-	if (v->full || v->pend >= v->rows) {
-		talk_rows(v, 0, v->rows);
-	} else if (v->pend) {
-		nug_scroll(v->win, MX, v->ty0, MX + v->tcols * FW, v->ty0 + v->rows * FH, 0,
-			   -v->pend * FH);
-		talk_rows(v, v->rows - v->pend, v->rows);
-	}
-	v->full = v->pend = 0;
-	t = talk_thumb(v);
-	if (t != v->thumb) {
-		bar_track(v->win, v->tsx, BAR_Y0, BAR_Y1(v), t, v->ucols != 0);
-		v->thumb = t;
+	if (!v->full && !v->pend && !v->udirty && !v->sdirty && !v->tdirty &&
+	    !v->idirty && v->ishown && v->thumb != -2)
+		return;
+	if (v->full || v->pend || v->thumb == -2) {
+		m = talk_max(v);
+		if (v->sb > 0 && v->sb > m) {	/* (lines gone from the top) */
+			v->sb = m > 0 ? m : 0;
+			v->full = 1;
+		}
+		if (v->full || v->pend >= v->rows) {
+			talk_rows(v, 0, v->rows);
+		} else if (v->pend) {
+			nug_scroll(v->win, MX, v->ty0, MX + v->tcols * FW, v->ty0 + v->rows * FH, 0,
+				   -v->pend * FH);
+			talk_rows(v, v->rows - v->pend, v->rows);
+		}
+		v->full = v->pend = 0;
+		t = bar_thumb(BAR_Y0, BAR_Y1(v), m - v->sb, m);
+		if (t != v->thumb) {
+			bar_track(v->win, v->tsx, BAR_Y0, BAR_Y1(v), t, v->ucols != 0);
+			v->thumb = t;
+		}
 	}
 	if (v->udirty)
 		draw_users(v);
@@ -693,7 +709,8 @@ static void flush_view(struct view *v)
 		draw_status(v);
 	if (v->tdirty)
 		draw_topic(v);
-	draw_input(v);
+	if (v->idirty || !v->ishown)
+		draw_input(v, 1);
 }
 
 static void flush_all(void)
@@ -915,8 +932,6 @@ static void add(int b, const char *fmt, ...)
 {
 	struct buf *B = &bufs[b];
 	char raw[600], txt[600], *l;
-	time_t t = time(NULL);
-	struct tm *tm = localtime(&t);
 	struct line *L;
 	va_list ap;
 	int i, hl = next_hl;
@@ -929,9 +944,12 @@ static void add(int b, const char *fmt, ...)
 	l = malloc(strlen(txt) + 7);
 	if (!l)
 		return;
-	if (cfg.stamps)
+	if (cfg.stamps) {
+		time_t t = time(NULL);
+		struct tm *tm = localtime(&t);
+
 		sprintf(l, "%02d:%02d %s", tm->tm_hour, tm->tm_min, txt);
-	else
+	} else
 		strcpy(l, txt);
 	if (B->n == MAXL) {
 		free(B->ln[B->head].s);
@@ -942,6 +960,7 @@ static void add(int b, const char *fmt, ...)
 	L->s = l;
 	L->nw = 0;
 	L->hl = hl;
+	B->tot_w = 0;
 	if (!shown_anywhere(b)) {
 		if (B->unread < 1 + hl) {
 			B->unread = 1 + hl;
@@ -3158,6 +3177,7 @@ static void enter(struct view *v)
 
 	strcpy(s, v->f.s);
 	nf_set(&v->f, "");
+	v->idirty = 1;
 	talk_to(v, 0);			/* (back to the bottom) */
 	if (!s[0])
 		return;
@@ -3190,12 +3210,16 @@ static void typed(struct view *v, const char *k, int n)
 			used = 3;
 		} else if (c == '\r' || c == '\n')
 			enter(v);
-		else if (c == 'U' - '@')	/* (Control-U: all of it out) */
+		else if (c == 'U' - '@') {	/* (Control-U: all of it out) */
 			nf_set(&v->f, "");
-		else if (c == 'E' - '@')	/* (Control-E: to its end) */
+			v->idirty = 1;
+		} else if (c == 'E' - '@') {	/* (Control-E: to its end) */
 			nf_key(&v->f, "\033[F", 3, &used), used = 1;
-		else
+			v->idirty = 1;
+		} else {
 			nf_key(&v->f, k + i, n - i, &used);
+			v->idirty = 1;
+		}
 	}
 }
 
@@ -3222,6 +3246,7 @@ static void clicked(struct view *v, int x, int y, int clicks)
 		else
 			nf_down(&v->f, i, clicks);
 		v->idrag = 1;
+		v->idirty = 1;
 		return;
 	}
 	if (!v->ucols || x < v->ux || y < v->ty0 || r >= v->rows || r == 0)
@@ -3387,7 +3412,7 @@ static int handle(struct nug_event *e)
 		else if (f && f->fdrag)
 			form_drag(f, e->x);
 		else if (v && v->idrag && nf_drag(&v->f, nf_cell_index(&v->f, (e->x - MX + FW / 2) / FW - 2)))
-			draw_input(v);
+			draw_input(v, 1);
 		break;
 	case NUG_UP:
 		held.on = 0;
@@ -3428,6 +3453,7 @@ static int handle(struct nug_event *e)
 			list_open();
 		else if (e->x == ID_JOIN && v) {
 			nf_set(&v->f, "/join #");
+			v->idirty = 1;
 		} else if (e->x == ID_LEAVE && v) {
 			char p[] = "part";
 
@@ -3454,6 +3480,8 @@ static int handle(struct nug_event *e)
 				nf_all(t);
 			if (f)
 				ctl_draw(f, f->focus);
+			else if (v)
+				v->idirty = 1;
 		}
 		break;
 	case NUG_CLOSED:
@@ -3571,7 +3599,7 @@ int main(void)
 		add(0, "-- Choose a network from the Servers menu.");
 	for (;;) {
 		fd_set r, w;
-		struct timeval tv = { 1, 0 };
+		struct timeval tv;
 		int fd = nug_fd(), m = fd;
 
 		if (nug_queued()) {		/* (events already read: first) */
@@ -3596,8 +3624,14 @@ int main(void)
 				d = 0;
 			tv.tv_sec = d / 1000;
 			tv.tv_usec = d % 1000 * 1000;
+		} else if (looking || state == 1 || join_at || regain_at > 0 || again_at) {
+			tv.tv_sec = 1;
+			tv.tv_usec = 0;
+		} else {
+			tv.tv_sec = 5;
+			tv.tv_usec = 0;
 		}
-		nug_show();
+		nug_wait_ready();
 		if (select(m + 1, &r, &w, NULL, &tv) < 0) {
 			if (errno == EINTR)
 				continue;
@@ -3625,11 +3659,19 @@ int main(void)
 		} else if (sock >= 0 && FD_ISSET(sock, &r))
 			read_sock();
 		if (FD_ISSET(fd, &r)) {
-			i = nug_event(&e, 0);
+			/* Non-zero timeout bypasses nug_event(..., 0)'s VBL throttle so
+			 * select() never busy-spins on an unread pipe. */
+			i = nug_event(&e, 1);
 			if (i < 0 || (i > 0 && handle(&e) < 0))
 				break;
+			while (nug_queued()) {
+				i = nug_event(&e, 0);
+				if (i < 0 || (i > 0 && handle(&e) < 0))
+					goto quit;
+			}
 		}
 	}
+quit:
 	list_close();
 	form_close(&fs);
 	form_close(&fc);

@@ -367,7 +367,9 @@ int main(void)
 		}
 
 		if (r > 0 && FD_ISSET(nfd, &rfds)) {
-			while (nug_event(&e, 0) > 0) {
+			int got = nug_event(&e, 1);
+
+			while (got > 0) {
 				if (e.type == NUG_CLOSED) {
 					running_app = 0;
 					break;
@@ -414,6 +416,7 @@ int main(void)
 						break;
 					}
 				}
+				got = nug_queued() ? nug_event(&e, 0) : 0;
 			}
 		}
 

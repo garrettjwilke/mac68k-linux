@@ -394,7 +394,8 @@ int main(void)
 	/* (the application menu's About) */
 	nug_about("Calculator\n"
 		  "Adds, subtracts, multiplies and divides.\n"
-		  "Part of Nugget Linux.");
+		  "Part of Nugget Linux.\n"
+		  ":)");
 	if ((win = nug_window(CA_W, CA_H, NUG_REDRAWS, "Calculator")) < 0)
 		return 1;
 	/* (drawn when the desktop's first expose comes, not before: drawn

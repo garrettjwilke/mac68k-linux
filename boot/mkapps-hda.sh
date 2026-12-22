@@ -182,9 +182,9 @@ import os, sys, zlib
 root = sys.argv[1]
 entries = []
 for dirpath, dirnames, filenames in os.walk(root):
-    dirnames[:] = sorted(d for d in dirnames if d not in (".Trashes", ".Spotlight-V100", ".fseventsd"))
+    dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
     for fn in sorted(filenames):
-        if fn in (".apps.idx", ".nugupdate.manifest") or fn.startswith("._") or fn == ".DS_Store":
+        if fn.startswith("."):
             continue
         full = os.path.join(dirpath, fn)
         if not os.path.isfile(full):

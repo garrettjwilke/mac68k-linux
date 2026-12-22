@@ -166,7 +166,7 @@ class Fat32Image:
             chars.append(chr(code))
         return "".join(chars)
 
-    def list_files(self):
+    def list_files(self, include_hidden=False):
         """Return dict: relpath -> {'size': int, 'crc': str, 'cluster': int}."""
         files = {}
 
@@ -194,6 +194,8 @@ class Fat32Image:
                     name = self._decode_sfn(ent[0:11], ent[12])
 
                 if not name or name in SKIP_NAMES or name.startswith("._"):
+                    continue
+                if not include_hidden and name.startswith("."):
                     continue
 
                 hi = struct.unpack_from("<H", ent, 20)[0]
@@ -371,8 +373,15 @@ class NugUpdateClient:
 
     # -- Apps commands --
 
-    def apps_manifest(self, verify=False):
-        cmd = "APPS_MANIFEST verify" if verify else "APPS_MANIFEST"
+    def apps_manifest(self, verify=False, include_hidden=False):
+        if include_hidden and verify:
+            cmd = "APPS_MANIFEST all verify"
+        elif include_hidden:
+            cmd = "APPS_MANIFEST all"
+        elif verify:
+            cmd = "APPS_MANIFEST verify"
+        else:
+            cmd = "APPS_MANIFEST"
         resp = self._cmd(cmd)
         parts = resp.split()
         if len(parts) < 2 or parts[0] != "OK":
@@ -601,7 +610,7 @@ WEB_UI_HTML = r"""<!doctype html>
       <input type="file" id="appsFileInput" accept=".hda,.img" style="display:none">
     </div>
     <label style="font-size:12.5px;display:flex;align-items:center;gap:6px">
-      <input type="checkbox" id="includeNugcc" checked> Include <code>.nugcc/</code> toolchain files in diff
+      <input type="checkbox" id="includeNugcc"> Include <code>.nugcc/</code> toolchain (~1200 files, slower scan)
     </label>
     <div class="summary" id="appsSummary">Connect to your Mac, then choose an HD20_apps.hda image to compare.</div>
     <div class="diff-list" id="appsDiffWrap" style="display:none">
@@ -857,6 +866,7 @@ function renderAppsDiff() {
 }
 
 async function analyzeApps(fileObj, useDefault) {
+  const incHidden = $("includeNugcc").checked ? "1" : "0";
   $("appsSummary").textContent = "Parsing HD20_apps.hda (FAT32) and comparing CRC32 hashes with Mac...";
   $("applyAppsBtn").disabled = true;
   $("appsDiffWrap").style.display = "none";
@@ -864,9 +874,9 @@ async function analyzeApps(fileObj, useDefault) {
   try {
     let res;
     if (useDefault) {
-      res = await api("/api/apps/analyze?default=1", { method: "POST" });
+      res = await api("/api/apps/analyze?default=1&hidden=" + incHidden, { method: "POST" });
     } else {
-      res = await api("/api/apps/analyze?name=" + encodeURIComponent(fileObj.name), {
+      res = await api("/api/apps/analyze?hidden=" + incHidden + "&name=" + encodeURIComponent(fileObj.name), {
         method: "POST",
         body: fileObj
       });
@@ -1129,6 +1139,7 @@ def make_handler(session):
 
                 if parsed.path == "/api/apps/analyze":
                     use_default = qs.get("default", ["0"])[0] == "1"
+                    include_hidden = qs.get("hidden", ["0"])[0] == "1"
                     if use_default:
                         path = DEFAULT_APPS_IMG
                         name = os.path.basename(path)
@@ -1139,12 +1150,12 @@ def make_handler(session):
                         is_tmp = True
 
                     with Fat32Image(path) as img:
-                        local_files = img.list_files()
+                        local_files = img.list_files(include_hidden=include_hidden)
 
                     with session.lock:
                         if not session.client:
                             raise NugUpdateError("Not connected to Mac")
-                        remote_files = session.client.apps_manifest()
+                        remote_files = session.client.apps_manifest(include_hidden=include_hidden)
                         session.set_apps_file(path, name, is_tmp)
                         session.apps_files = local_files
 

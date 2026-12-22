@@ -361,15 +361,8 @@ static int mf_find(struct upd_ctx *ctx, const char *rel)
 	return -1;
 }
 
-static void mf_set(struct upd_ctx *ctx, const char *rel, uint32_t crc, uint32_t size)
+static void mf_append(struct upd_ctx *ctx, const char *rel, uint32_t crc, uint32_t size)
 {
-	int idx = mf_find(ctx, rel);
-
-	if (idx >= 0) {
-		ctx->mf[idx].crc = crc;
-		ctx->mf[idx].size = size;
-		return;
-	}
 	if (ctx->mf_count >= ctx->mf_cap) {
 		int ncap = ctx->mf_cap ? ctx->mf_cap * 2 : 64;
 		struct upd_manifest_ent *nm = realloc(ctx->mf, (size_t)ncap * sizeof(*nm));
@@ -385,6 +378,18 @@ static void mf_set(struct upd_ctx *ctx, const char *rel, uint32_t crc, uint32_t 
 	ctx->mf_count++;
 }
 
+static void mf_set(struct upd_ctx *ctx, const char *rel, uint32_t crc, uint32_t size)
+{
+	int idx = mf_find(ctx, rel);
+
+	if (idx >= 0) {
+		ctx->mf[idx].crc = crc;
+		ctx->mf[idx].size = size;
+		return;
+	}
+	mf_append(ctx, rel, crc, size);
+}
+
 static void mf_remove(struct upd_ctx *ctx, const char *rel)
 {
 	int idx = mf_find(ctx, rel);
@@ -396,7 +401,7 @@ static void mf_remove(struct upd_ctx *ctx, const char *rel)
 	}
 }
 
-static void mf_load(struct upd_ctx *ctx)
+static void mf_load(struct upd_ctx *ctx, int include_hidden)
 {
 	char path[UPD_PATH_MAX];
 	int fd;
@@ -429,8 +434,9 @@ static void mf_load(struct upd_ctx *ctx)
 					while (*p == ' ' || *p == '\t') p++;
 					sz = (uint32_t)parse_ul(p, &p);
 					while (*p == ' ' || *p == '\t') p++;
-					if (*p && valid_relpath(p))
-						mf_set(ctx, p, crc, sz);
+					if (*p && valid_relpath(p) &&
+					    (include_hidden || p[0] != '.'))
+						mf_append(ctx, p, crc, sz);
 				}
 				llen = 0;
 			} else if (llen < (int)sizeof(line) - 1) {
@@ -488,6 +494,7 @@ struct walk_state {
 	int count;
 	int cap;
 	int force_verify;
+	int include_hidden;
 	int recomputed;
 };
 
@@ -521,6 +528,8 @@ static void walk_apps_dir(struct walk_state *ws, const char *rel_prefix)
 		    strcmp(de->d_name, ".Spotlight-V100") == 0 ||
 		    strcmp(de->d_name, ".fseventsd") == 0 ||
 		    (de->d_name[0] == '.' && de->d_name[1] == '_'))
+			continue;
+		if (!ws->include_hidden && de->d_name[0] == '.')
 			continue;
 
 		rel[0] = 0;
@@ -878,18 +887,20 @@ static void cmd_auth(struct upd_ctx *ctx, const char *arg)
 	}
 }
 
-static void cmd_apps_manifest(struct upd_ctx *ctx, int force_verify)
+static void cmd_apps_manifest(struct upd_ctx *ctx, int force_verify, int include_hidden)
 {
 	struct walk_state ws;
 	char line[256], hex[10], num[24];
 	int i;
 
 	emit_log(ctx, force_verify ? "Scanning /apps (full CRC)..." : "Reading /apps manifest...");
-	mf_load(ctx);
+	emit_prog(ctx, "Checking /apps...", 0, 0);
+	mf_load(ctx, include_hidden);
 
 	memset(&ws, 0, sizeof(ws));
 	ws.ctx = ctx;
 	ws.force_verify = force_verify;
+	ws.include_hidden = include_hidden;
 	walk_apps_dir(&ws, "");
 
 	if (ws.count > 1)
@@ -899,23 +910,22 @@ static void cmd_apps_manifest(struct upd_ctx *ctx, int force_verify)
 	ctx->mf = ws.out;
 	ctx->mf_count = ws.count;
 	ctx->mf_cap = ws.cap;
-
 	if (ws.recomputed > 0)
 		mf_save(ctx);
 
 	str_set(line, sizeof(line), "OK ");
-	upd_u64_to_str((unsigned long)ctx->mf_count, num);
+	upd_u64_to_str((unsigned long)ws.count, num);
 	str_cat(line, sizeof(line), num);
 	send_line(ctx->client_fd, line);
 
-	for (i = 0; i < ctx->mf_count; i++) {
-		u32_to_hex8(ctx->mf[i].crc, hex);
-		upd_u64_to_str(ctx->mf[i].size, num);
+	for (i = 0; i < ws.count; i++) {
+		u32_to_hex8(ws.out[i].crc, hex);
+		upd_u64_to_str(ws.out[i].size, num);
 		str_set(line, sizeof(line), hex);
 		str_cat(line, sizeof(line), "\t");
 		str_cat(line, sizeof(line), num);
 		str_cat(line, sizeof(line), "\t");
-		str_cat(line, sizeof(line), ctx->mf[i].rel);
+		str_cat(line, sizeof(line), ws.out[i].rel);
 		if (send_all(ctx->client_fd, line, (int)strlen(line)) < 0 ||
 		    send_all(ctx->client_fd, "\n", 1) < 0)
 			break;
@@ -1272,9 +1282,13 @@ static void dispatch_line(struct upd_ctx *ctx, char *line)
 	}
 
 	if (strcmp(line, "APPS_MANIFEST") == 0)
-		cmd_apps_manifest(ctx, 0);
+		cmd_apps_manifest(ctx, 0, 0);
+	else if (strcmp(line, "APPS_MANIFEST all") == 0)
+		cmd_apps_manifest(ctx, 0, 1);
 	else if (strcmp(line, "APPS_MANIFEST verify") == 0)
-		cmd_apps_manifest(ctx, 1);
+		cmd_apps_manifest(ctx, 1, 0);
+	else if (strcmp(line, "APPS_MANIFEST all verify") == 0)
+		cmd_apps_manifest(ctx, 1, 1);
 	else if (strncmp(line, "APP_PUT ", 8) == 0)
 		cmd_app_put(ctx, line + 8);
 	else if (strncmp(line, "APP_RM ", 7) == 0)

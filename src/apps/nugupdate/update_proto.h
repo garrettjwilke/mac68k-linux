@@ -48,7 +48,7 @@ typedef void (*upd_apps_reload_fn)(void *userdata);
 struct upd_manifest_ent {
 	uint32_t crc;
 	uint32_t size;
-	char rel[192];
+	char rel[96];
 };
 
 struct upd_ctx {

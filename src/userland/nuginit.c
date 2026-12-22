@@ -18,13 +18,16 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <signal.h>
 #include <string.h>
-#include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <termios.h>
+#include <unistd.h>
 #include <linux/kd.h>
+#include <linux/sockios.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/syscall.h>
@@ -99,12 +102,42 @@ static void touch(const char *path)
 }
 
 #ifdef NET_MOUNTS
+struct dayna_wifi_join {
+	char ssid[64];
+	char key[64];
+	unsigned char channel;
+	unsigned char _pad;
+} __attribute__((packed));
+
+static void wifi_autojoin(const char *ssid, const char *pass)
+{
+	struct ifreq ifr;
+	struct dayna_wifi_join req;
+	int s;
+
+	if (!ssid || !ssid[0])
+		return;
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return;
+	memset(&ifr, 0, sizeof(ifr));
+	memset(&req, 0, sizeof(req));
+	strcpy(ifr.ifr_name, "eth0");
+	strncpy(req.ssid, ssid, sizeof(req.ssid) - 1);
+	if (pass)
+		strncpy(req.key, pass, sizeof(req.key) - 1);
+	ifr.ifr_data = (char *)&req;
+	ioctl(s, SIOCDEVPRIVATE + 2, &ifr);
+	close(s);
+}
+
 static void net_autoconnect(void)
 {
-	char buf[512], *l, *e;
+	char buf[768], *l, *e;
 	int fd, n, autoconn = 1, is_slip = 0;
 	char e_addr[20] = "192.168.1.250", e_gw[20] = "192.168.1.1", e_dns[20] = "1.1.1.1";
 	char s_addr[20] = "10.0.2.15", s_peer[20] = "10.0.2.2", s_dns[20] = "1.1.1.1";
+	char w_ssid[64] = "", w_pass[64] = "";
 
 	fd = open("/root/.config/nugdesk/network", O_RDONLY);
 	if (fd >= 0) {
@@ -125,6 +158,8 @@ static void net_autoconnect(void)
 				else if (!strncmp(l, "slip.address=", 13)){ strncpy(s_addr, l + 13, 15); s_addr[15] = 0; }
 				else if (!strncmp(l, "slip.peer=", 10))   { strncpy(s_peer, l + 10, 15); s_peer[15] = 0; }
 				else if (!strncmp(l, "slip.dns=", 9))     { strncpy(s_dns, l + 9, 15); s_dns[15] = 0; }
+				else if (!strncmp(l, "wifi.ssid=", 10))   { strncpy(w_ssid, l + 10, 63); w_ssid[63] = 0; }
+				else if (!strncmp(l, "wifi.pass=", 10))   { strncpy(w_pass, l + 10, 63); w_pass[63] = 0; }
 			}
 		}
 	}
@@ -132,6 +167,8 @@ static void net_autoconnect(void)
 		return;
 	if (!is_slip && access("/bin/eth-up", X_OK) == 0) {
 		char *const av[] = { "/bin/eth-up", e_addr, e_gw, e_dns, 0 };
+		if (w_ssid[0])
+			wifi_autojoin(w_ssid, w_pass);
 		start("/bin/eth-up", av, 0, 0, 0);
 	} else if (is_slip && access("/bin/net-up", X_OK) == 0) {
 		char *const av[] = { "/bin/net-up", s_addr, s_peer, s_dns, 0 };

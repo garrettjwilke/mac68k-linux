@@ -20554,9 +20554,44 @@ static int if_up(const char *name, char *addr, char *peer)
 	return 1;
 }
 
+static int dayna_wifi_joined(void)
+{
+	struct ifreq ifr;
+	struct {
+		char ssid[64];
+		unsigned char bssid[6];
+		signed char rssi;
+		unsigned char channel;
+		unsigned char flags;
+		unsigned char _pad;
+	} __attribute__((packed)) ent;
+	int s, r;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return -1;
+	memset(&ifr, 0, sizeof(ifr));
+	memset(&ent, 0, sizeof(ent));
+	strcpy(ifr.ifr_name, "eth0");
+	ifr.ifr_data = (char *)&ent;
+	r = ioctl(s, 0x89F0 /* SIOCDEVPRIVATE + 0 */, &ifr);
+	close(s);
+	if (r != 0)
+		return -1;		/* not a BlueSCSI Wi-Fi DaynaPORT */
+	return ent.ssid[0] != 0 ? 1 : 0;
+}
+
 static int net_up(void)
 {
-	return if_up("eth0", NULL, NULL) || if_up("sl0", NULL, NULL);
+	if (if_up("eth0", NULL, NULL)) {
+		int w = dayna_wifi_joined();
+
+		/* On BlueSCSI Wi-Fi, require actual Wi-Fi association; on wired/emu, eth0 UP suffices */
+		if (w >= 0)
+			return w;
+		return 1;
+	}
+	return if_up("sl0", NULL, NULL);
 }
 
 /* the default route's gateway, from /proc/net/route (in hex) */

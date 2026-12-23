@@ -185,6 +185,7 @@ fi
 [ "$PWD" = "/" ] && cd "$HOME"
 [ -r /root/profile ] && . /root/profile
 [ -r /root/.profile ] && . /root/.profile
+[ -r /root/.nugterm_profile ] && . /root/.nugterm_profile
 if [ ! -e /tmp/.autoboot ] && [ -x /bin/nugdesk ] &&
    [ -f /root/.config/nugdesk/autoboot ] &&
    [ /proc/self/fd/0 -ef /dev/tty1 ]; then

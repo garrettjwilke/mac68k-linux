@@ -3361,6 +3361,10 @@ static void add_mitem(const char *label, int action, int arg, int enabled)
 
 #ifdef APPMENUS
 static void app_menu_build(int m);
+/* NugTerm's menus: File, Edit, View (its sizes, clearing, its settings) */
+enum { TI_NEW = 1, TI_NEWTAB, TI_CLOSETAB, TI_SETTINGS, TI_CLOSE, TI_COPYSCR, TI_PASTE, TI_SAVE, TI_COPY, TI_ALL, TI_SIZE1, TI_SIZE2,
+       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD, TI_GLASS };
+
 static void switch_menu(void);
 static void term_menu_build(int m);
 static void win_menu_build(int m);
@@ -4749,13 +4753,23 @@ static void alert(const char *msg, const char *b0, const char *b1, void (*done)(
 #define TCOLS	110
 #define TROWS	28
 #define TSBW	16		/* the scroll bar */
+#define TTABH	20		/* tab bar height */
+#define NTABS	4		/* max tabs per NugTerm window */
 #define SBSIZE	8192		/* the scrollback: lines as [len][chars][len] */
 #define SBM	(SBSIZE - 1)
 #ifdef APPMENUS
 #define NT_MORE	1
 #endif
 
+struct term;
+struct tgroup {
+	struct term *tabs[NTABS];
+	int ntabs, cur, next_id;
+};
+
 struct term {
+	struct tgroup *grp;		/* shared tab group */
+	char label[12];			/* tab label ("Shell 1", ...) */
 	int fd;				/* the pty's master */
 	pid_t pid;
 	int cols, rows;
@@ -4788,6 +4802,50 @@ struct term {
  * goes back to the bottom; white on black (else black on white), and bold
  * and colored text shown bold; the desktop seen through it (frow_glass) */
 static u8 nt_bell = 1, nt_under, nt_jump = 1, nt_dark = 1, nt_bold = 1, nt_glass;
+static u8 nt_cache_on_quit = 1, nt_def_size;
+static int nt_cfg_loaded;
+
+static void nt_cache_write(char c)
+{
+	int fd = open("/proc/nugget_text_cache", O_WRONLY);
+	if (fd >= 0) {
+		write(fd, &c, 1);
+		close(fd);
+	}
+}
+
+static void nt_settings_load(void)
+{
+	char buf[1024], *p, *e;
+	int fd, n;
+
+	nt_cfg_loaded = 1;
+	fd = open("/root/.config/nugterm/settings", O_RDONLY);
+	if (fd < 0)
+		return;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	buf[n] = 0;
+	for (p = buf; *p; p = e) {
+		e = p;
+		while (*e && *e != '\n' && *e != '\r')
+			e++;
+		while (*e == '\n' || *e == '\r')
+			*e++ = 0;
+		if (!strncmp(p, "dark=", 5)) nt_dark = atoi(p + 5) != 0;
+		else if (!strncmp(p, "bold=", 5)) nt_bold = atoi(p + 5) != 0;
+		else if (!strncmp(p, "under=", 6)) nt_under = atoi(p + 6) != 0;
+		else if (!strncmp(p, "bell=", 5)) nt_bell = atoi(p + 5) != 0;
+		else if (!strncmp(p, "jump=", 5)) nt_jump = atoi(p + 5) != 0;
+		else if (!strncmp(p, "size=", 5)) {
+			int s = atoi(p + 5);
+			if (s >= 0 && s <= 2) nt_def_size = (u8)s;
+		} else if (!strncmp(p, "cache=", 6)) nt_cache_on_quit = atoi(p + 6) != 0;
+	}
+	nt_cache_write(nt_cache_on_quit ? '1' : '0');
+}
 #ifdef NT_MORE
 static int nt_serial;
 #endif
@@ -4938,30 +4996,83 @@ static void sel_clear(struct term *t)
 static int t_thumb(struct win *w)
 {
 	struct term *t = w->data;
-	int track = w->h - 2 * TSBW;
+	int track = (w->h - TTABH) - 2 * TSBW;
 
 	if (!t->nsb || track <= TSBW)
 		return -1;
-	return TSBW + (int)((long)(track - TSBW) * (t->nsb - t->view) / t->nsb);
+	return TTABH + TSBW + (int)((long)(track - TSBW) * (t->nsb - t->view) / t->nsb);
+}
+
+static int term_tab_w(struct win *w, int ntabs)
+{
+	int avail = w->w - 8 - 18;
+	int tw = ntabs > 0 ? avail / ntabs : 80;
+	if (tw < 48) tw = 48;
+	if (tw > 110) tw = 110;
+	return tw;
+}
+
+static void term_tabbar_draw(struct win *w)
+{
+	struct term *t = w->data;
+	struct tgroup *g = t->grp;
+	int ntabs = g ? g->ntabs : 1;
+	int cur = g ? g->cur : 0;
+	int tw = term_tab_w(w, ntabs);
+	int x = w->x + 4, y = w->y, i;
+
+	fill(w->x, y, w->x + w->w, y + TTABH, GRAY);
+	fill(w->x, y + TTABH - 1, w->x + w->w, y + TTABH, BLACK);
+	for (i = 0; i < ntabs; i++) {
+		int tx = x + i * tw;
+		int act = (i == cur);
+		const char *lbl = (g && g->tabs[i]) ? g->tabs[i]->label : "Shell";
+		int ty = y + (TTABH - font_h) / 2;
+
+		fill(tx, y + 2, tx + tw - 1, y + TTABH - (act ? 0 : 1), act ? WHITE : GRAY);
+		fill(tx, y + 2, tx + tw - 1, y + 3, BLACK);
+		fill(tx, y + 2, tx + 1, y + TTABH, BLACK);
+		fill(tx + tw - 2, y + 2, tx + tw - 1, y + TTABH, BLACK);
+		if (act)
+			fill(tx + 1, y + TTABH - 1, tx + tw - 2, y + TTABH, WHITE);
+		text(tx + 6, ty, lbl, BLACK);
+		if (ntabs > 1) {
+			int cx = tx + tw - 12, cy = y + TTABH / 2;
+			fill(cx - 2, cy - 2, cx + 3, cy - 1, BLACK);
+			fill(cx - 1, cy - 1, cx + 2, cy + 2, BLACK);
+			fill(cx - 2, cy + 2, cx + 3, cy + 3, BLACK);
+		}
+	}
+	/* '+' button */
+	{
+		int px = x + ntabs * tw + 2;
+		int py = y + 3;
+		int col = ntabs < NTABS ? BLACK : GRAY;
+		fill(px, py, px + 15, py + 14, WHITE);
+		rect(px, py, 15, 14, col);
+		fill(px + 4, py + 6, px + 11, py + 8, col);
+		fill(px + 6, py + 4, px + 8, py + 10, col);
+	}
 }
 
 static void term_bar(struct win *w)
 {
 	struct term *t = w->data;
-	int x = w->x + w->w - TSBW, y = w->y, i, ty = t_thumb(w);
+	int x = w->x + w->w - TSBW, y = w->y + TTABH, h = w->h - TTABH, i, ty = t_thumb(w);
 
-	fill(x, y, x + TSBW, y + w->h, WHITE);
-	fill(x, y, x + 1, y + w->h, BLACK);
+	fill(x, y, x + TSBW, y + h, WHITE);
+	fill(x, y, x + 1, y + h, BLACK);
 	fill(x, y + TSBW - 1, x + TSBW, y + TSBW, BLACK);
-	fill(x, y + w->h - TSBW, x + TSBW, y + w->h - TSBW + 1, BLACK);
+	fill(x, y + h - TSBW, x + TSBW, y + h - TSBW + 1, BLACK);
 	for (i = 0; i < 5; i++) {		/* the arrows */
 		fill(x + 8 - i, y + 4 + i, x + 9 + i, y + 5 + i, BLACK);
-		fill(x + 8 - i, y + w->h - 5 - i, x + 9 + i, y + w->h - 4 - i, BLACK);
+		fill(x + 8 - i, y + h - 5 - i, x + 9 + i, y + h - 4 - i, BLACK);
 	}
 	if (ty >= 0) {
-		fill(x + 1, y + TSBW, x + TSBW, y + w->h - TSBW, GRAY);
-		fill(x + 1, y + ty, x + TSBW, y + ty + TSBW, WHITE);
-		rect(x, y + ty, TSBW, TSBW, BLACK);
+		int aty = w->y + ty;
+		fill(x + 1, y + TSBW, x + TSBW, y + h - TSBW, GRAY);
+		fill(x + 1, aty, x + TSBW, aty + TSBW, WHITE);
+		rect(x, aty, TSBW, TSBW, BLACK);
 	}
 	t->thumb_drawn = ty;
 }
@@ -4972,7 +5083,7 @@ static void term_row(struct win *w, int d, int c0, int c1)
 	struct term *t = w->data;
 	unsigned long L = d_line(t, d);
 	char buf[TCOLS];
-	int y = w->y + d * FH, s0 = 0, s1 = 0, cur = -1, c, k;
+	int y = w->y + TTABH + d * FH, s0 = 0, s1 = 0, cur = -1, c, k;
 
 	t_line(t, L, buf);
 	if (L == t->sb_total + t->cy)
@@ -5012,10 +5123,13 @@ static void term_draw(struct win *w, struct rect r)
 {
 	struct term *t = w->data;
 	int tx1 = w->x + w->w - TSBW;
-	int row0 = max(0, (r.y0 - w->y) / FH), row1 = min(t->rows, (r.y1 - w->y + FH - 1) / FH);
+	int ty0 = w->y + TTABH;
+	int row0 = max(0, (r.y0 - ty0) / FH), row1 = min(t->rows, (r.y1 - ty0 + FH - 1) / FH);
 	int col0 = max(0, (r.x0 - w->x) / FW), col1 = min(t->cols, (r.x1 - w->x + FW - 1) / FW);
 	int row;
 
+	if (r.y0 < ty0)
+		term_tabbar_draw(w);
 	for (row = row0; row < row1; row++)
 		term_row(w, row, col0, col1);
 	if (t->view == 0 && !t->sel_on) {
@@ -5038,13 +5152,13 @@ static void term_draw(struct win *w, struct rect r)
 	}
 	/* what's past the cells */
 	if (nt_glass) {
-		glass_fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark);
-		glass_fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark);
+		glass_fill(w->x + t->cols * FW, max(r.y0, ty0), min(r.x1, tx1), r.y1, nt_dark);
+		glass_fill(r.x0, ty0 + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark);
 	} else {
-		fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
-		fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+		fill(w->x + t->cols * FW, max(r.y0, ty0), min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+		fill(r.x0, ty0 + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
 	}
-	if (r.x1 > tx1)
+	if (r.x1 > tx1 && r.y1 > ty0)
 		term_bar(w);
 }
 
@@ -5123,19 +5237,22 @@ static void term_flush(struct win *w)
 			}
 			for (row = d0; row < d1; row++) {
 				int c, c0 = t->cols, c1 = 0;
+				int has_cur = cur_moved && (row == t->cy || row == t->drawn_cy);
 
+				if (!has_cur && memcmp(t->cell[row], t->drawn[row], t->cols) == 0)
+					continue;
 				for (c = 0; c < t->cols; c++) {
 					if (t->cell[row][c] != t->drawn[row][c] ||
-					    (cur_moved && ((row == t->cy && c == t->cx) ||
-							   (row == t->drawn_cy && c == t->drawn_cx)))) {
+					    (has_cur && ((row == t->cy && c == t->cx) ||
+							 (row == t->drawn_cy && c == t->drawn_cx)))) {
 						if (c < c0) c0 = c;
 						c1 = c + 1;
 					}
 				}
 				if (c0 < c1) {
-					struct rect rr = R(w->x + c0 * FW, w->y + row * FH,
+					struct rect rr = R(w->x + c0 * FW, w->y + TTABH + row * FH,
 							   w->x + c1 * FW,
-							   min(w->y + (row + 1) * FH, w->y + w->h));
+							   min(w->y + TTABH + (row + 1) * FH, w->y + w->h));
 					ptr_hide_r(rr);
 					clip = rr;
 					term_row(w, row, c0, c1);
@@ -5146,12 +5263,12 @@ static void term_flush(struct win *w)
 			t->drawn_cx = t->cx;
 			t->drawn_cy = t->cy;
 		} else {
-			term_put_r(w, R(w->x, w->y + d0 * FH, w->x + w->w - TSBW,
-					w->y + min(d1 * FH, w->h)));
+			term_put_r(w, R(w->x, w->y + TTABH + d0 * FH, w->x + w->w - TSBW,
+					w->y + min(TTABH + d1 * FH, w->h)));
 		}
 	}
 	if (t_thumb(w) != t->thumb_drawn)
-		term_put_r(w, R(w->x + w->w - TSBW, w->y, w->x + w->w, w->y + w->h));
+		term_put_r(w, R(w->x + w->w - TSBW, w->y + TTABH, w->x + w->w, w->y + w->h));
 }
 
 /* the window's rows moved by k (k > 0: down), the pixels, if all of it
@@ -5160,16 +5277,18 @@ static int term_shift(struct win *w, int k)
 {
 	struct term *t = w->data;
 	int bytes = (t->cols * FW + 7) / 8, n = t->rows - abs(k), y;
+	int ty0 = w->y + TTABH;
 	u8 *base = fb + (w->x >> 3);
 
-	if (quiet() || !w_clear(w) || n <= 0 || t->rows * FH > w->h || nt_glass)
+	if (quiet() || !w_clear(w) || n <= 0 || TTABH + t->rows * FH > w->h || nt_glass ||
+	    (t->grp && t->grp->tabs[t->grp->cur] != t))
 		return 0;		/* (seen through: drawn again, the desktop stays) */
 	ptr_hide_r(w_content(w));
 	if (k > 0)
-		for (y = w->y + t->rows * FH - 1; y >= w->y + k * FH; y--)
+		for (y = ty0 + t->rows * FH - 1; y >= ty0 + k * FH; y--)
 			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes);
 	else
-		for (y = w->y; y < w->y + n * FH; y++)
+		for (y = ty0; y < ty0 + n * FH; y++)
 			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes);
 	/* (a byte cut by the scroll bar's edge: it, again) */
 	if (t->cols * FW + 8 > w->w - TSBW)
@@ -5505,14 +5624,17 @@ static void term_csi(struct win *w, char c)
 			memset(t->cell, ' ', sizeof(t->cell));
 			t->dirty0 = 0;
 			t->dirty1 = t->rows;
+			if (t->drawn_ok)
+				t->hold_until = now_ms() + 30;
 		} else {
+			int full = (t->cx == 0 && t->cy == 0);
 			memset(&t->cell[t->cy][t->cx], ' ', TCOLS - t->cx);
 			for (i = t->cy + 1; i < t->rows; i++)
 				memset(t->cell[i], ' ', TCOLS);
 			t->dirty1 = t->rows;
+			if (full && t->drawn_ok)
+				t->hold_until = now_ms() + 30;
 		}
-		if (t->drawn_ok)
-			t->hold_until = now_ms() + 35;
 		break;
 	case 'K':
 		if (n == 0)
@@ -5682,16 +5804,45 @@ static void sel_to(struct win *w, unsigned long p)
 }
 #endif
 
+static int term_add_tab(struct win *w, const char *cmd);
+static void term_close_tab(struct win *w, int idx);
+
 static void term_click(struct win *w, int x, int y, int dbl)
 {
 	struct term *t = w->data;
 
+	if (y < TTABH) {
+		struct tgroup *g = t->grp;
+		int ntabs = g ? g->ntabs : 1;
+		int tw = term_tab_w(w, ntabs);
+		int px = 4 + ntabs * tw + 2;
+
+		if (x >= px && x < px + 16) {
+			term_add_tab(w, NULL);
+			return;
+		}
+		if (g && x >= 4 && x < 4 + ntabs * tw) {
+			int idx = (x - 4) / tw;
+			int rx = (x - 4) - idx * tw;
+			if (ntabs > 1 && rx >= tw - 16) {
+				term_close_tab(w, idx);
+				return;
+			}
+			if (idx != g->cur) {
+				g->cur = idx;
+				w->data = g->tabs[idx];
+				g->tabs[idx]->drawn_ok = 0;
+				win_redraw(w);
+			}
+		}
+		return;
+	}
 	if (x >= w->w - TSBW) {		/* the scroll bar: held, it goes on */
 		int ty = t_thumb(w);
 
 		if (ty < 0)
 			return;
-		if (y < TSBW)
+		if (y < TTABH + TSBW)
 			t->sb_held = -1;
 		else if (y >= w->h - TSBW)
 			t->sb_held = 1;
@@ -5710,7 +5861,7 @@ static void term_click(struct win *w, int x, int y, int dbl)
 	}
 #ifdef NT_MORE
 	sel_clear(t);
-	t->anchor = t->cur = term_pos(w, x, y);
+	t->anchor = t->cur = term_pos(w, x, y - TTABH);
 	t->words = dbl;
 	if (dbl) {
 		t->anchor = word_edge(t, t->cur, 0);
@@ -5741,14 +5892,15 @@ static void term_tick(struct win *w)
 		t->held_at = now_ms() + 80;
 	}
 	if (t->thumb_drag && t->nsb) {
-		int track = w->h - 2 * TSBW - TSBW, y = my - w->y - t->thumb_dy - TSBW;
+		int track = (w->h - TTABH) - 2 * TSBW - TSBW;
+		int y = my - (w->y + TTABH) - t->thumb_dy - TSBW;
 
 		if (track > 0)
 			term_view_to(w, t->nsb - (int)((long)max(0, min(y, track)) * t->nsb / track));
 	}
 #ifdef NT_MORE
 	if (t->sel_drag) {
-		int y = my - w->y;
+		int y = my - (w->y + TTABH);
 
 		if (y < 0)
 			term_view_to(w, t->view + 1);
@@ -5781,15 +5933,12 @@ static int term_due(struct win *w)
 	return t->sb_held || t->thumb_drag || t->hold_until != 0;
 }
 
-static void term_close(struct win *w)
+static void term_free_one(struct term *t)
 {
-	struct term *t = w->data;
-
 	close(t->fd);
 	if (t->pid > 0)
 		kill(t->pid, SIGHUP);
 #ifdef APPDISK
-	/* (a running program keeps its file till it ends: safe now) */
 	if (t->run[0])
 		unlink(t->run);
 #endif
@@ -5797,14 +5946,35 @@ static void term_close(struct win *w)
 	free(t);
 }
 
-/* sized: as many cells as fit, the pty told (and so the shell) */
-static void term_resized(struct win *w)
+static void term_close(struct win *w)
 {
 	struct term *t = w->data;
+	struct tgroup *g = t->grp;
+	int i, other_terms = 0;
+
+	if (g) {
+		for (i = 0; i < g->ntabs; i++)
+			term_free_one(g->tabs[i]);
+		free(g);
+	} else {
+		term_free_one(t);
+	}
+	if (!nt_cache_on_quit) {
+		for (i = 0; i < nwins; i++)
+			if (wins[i] != w && wins[i]->ops == &term_ops)
+				other_terms = 1;
+		if (!other_terms)
+			nt_cache_write('0');
+	}
+}
+
+/* sized: as many cells as fit, the pty told (and so the shell) */
+static void term_resized_one(struct win *w, struct term *t)
+{
 	struct winsize ws;
 
 	t->cols = max(1, min(TCOLS, (w->w - TSBW) / FW));
-	t->rows = max(1, min(TROWS, w->h / FH));
+	t->rows = max(1, min(TROWS, (w->h - TTABH) / FH));
 	t->drawn_ok = 0;
 	if (t->cx >= t->cols)
 		t->cx = t->cols - 1;
@@ -5815,6 +5985,20 @@ static void term_resized(struct win *w)
 	ws.ws_col = t->cols;
 	ws.ws_xpixel = ws.ws_ypixel = 0;
 	ioctl(t->fd, TIOCSWINSZ, &ws);
+}
+
+static void term_resized(struct win *w)
+{
+	struct term *t = w->data;
+	struct tgroup *g = t->grp;
+	int i;
+
+	if (g) {
+		for (i = 0; i < g->ntabs; i++)
+			term_resized_one(w, g->tabs[i]);
+	} else {
+		term_resized_one(w, t);
+	}
 }
 
 /* (a terminal seen through: moved, it's drawn again, not its pixels) */
@@ -5838,36 +6022,24 @@ static const struct win_ops term_ops = { term_draw, term_key, term_close, term_c
 
 #define NPTY	4
 
-/* a terminal: the shell, or (cmd) a command, under title */
-static void new_terminal_cmd(const char *cmd, const char *title)
+static struct term *term_spawn_tab(struct win *w, struct tgroup *g, const char *cmd)
 {
 	static const char *const pty[NPTY] = { "/dev/ptyp0", "/dev/ptyp1", "/dev/ptyp2", "/dev/ptyp3" };
 	static const char *const tty[NPTY] = { "/dev/ttyp0", "/dev/ttyp1", "/dev/ttyp2", "/dev/ttyp3" };
-	struct win *w;
 	struct term *t;
 	int i, fd = -1;
 
-#ifdef APPDISK
-	pfc_free_unused(NULL);	/* (a shell's programs need the room more) */
-#endif
-
 	for (i = 0; i < NPTY && fd < 0; i++)
 		fd = open(pty[i], O_RDWR | O_NONBLOCK);
-	if (fd < 0) {
-		alert("No more terminals can be opened.\nClose one first.", "OK", NULL, NULL);
-		return;
-	}
+	if (fd < 0)
+		return NULL;
 	i--;
-	/* 64 by 20 to start, as the Plus desktop's */
-	w = new_win(64 * FW + TSBW, 20 * FH, title ? title : "NugTerm", &term_ops);
 	t = calloc(1, sizeof(*t));
-	if (!w || !t) {
+	if (!t) {
 		close(fd);
-		free(w);
-		free(t);
-		return;
+		return NULL;
 	}
-	w->icon = I_COUNT + WMI_TERMINAL;
+	t->grp = g;
 	memset(t->cell, ' ', sizeof(t->cell));
 	t->fd = fd;
 	t->dirty0 = t->d0 = TROWS;
@@ -5876,18 +6048,15 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 #ifdef NT_MORE
 	t->serial = ++nt_serial;
 #endif
+	g->next_id++;
+	put_num(put_str(t->label, "Shell "), g->next_id, 0);
+	t->label[sizeof(t->label) - 1] = 0;
 #ifdef APPDISK
 	if (term_run)
 		strncpy(t->run, term_run, sizeof(t->run) - 1);
 	term_run = NULL;
 #endif
-	w->data = t;
-	w->flags = WF_GROW;
-	w->minw = 20 * FW + TSBW;
-	w->minh = 4 * FH;
-	term_resized(w);
-	center_new(w);
-	win_add(w);
+	term_resized_one(w, t);
 	t->pid = vfork();
 	if (t->pid == 0) {
 		int s;
@@ -5908,6 +6077,100 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 			execl("/bin/sh", "-sh", (char *)0);
 		_exit(127);
 	}
+	return t;
+}
+
+static int term_add_tab(struct win *w, const char *cmd)
+{
+	struct term *cur = w->data;
+	struct tgroup *g = cur->grp;
+	struct term *nt;
+
+	if (!g || g->ntabs >= NTABS)
+		return -1;
+	nt = term_spawn_tab(w, g, cmd);
+	if (!nt) {
+		alert("No more terminals can be opened.\nClose one first.", "OK", NULL, NULL);
+		return -1;
+	}
+	g->tabs[g->ntabs] = nt;
+	g->cur = g->ntabs;
+	g->ntabs++;
+	w->data = nt;
+	nt->drawn_ok = 0;
+	win_redraw(w);
+	return 0;
+}
+
+static void term_close_tab(struct win *w, int idx)
+{
+	struct term *cur = w->data;
+	struct tgroup *g = cur->grp;
+	int i;
+
+	if (!g || idx < 0 || idx >= g->ntabs)
+		return;
+	if (g->ntabs <= 1) {
+		win_close(w);
+		return;
+	}
+	term_free_one(g->tabs[idx]);
+	for (i = idx; i < g->ntabs - 1; i++)
+		g->tabs[i] = g->tabs[i + 1];
+	g->ntabs--;
+	if (g->cur >= g->ntabs)
+		g->cur = g->ntabs - 1;
+	w->data = g->tabs[g->cur];
+	g->tabs[g->cur]->drawn_ok = 0;
+	win_redraw(w);
+}
+
+/* a terminal: the shell, or (cmd) a command, under title */
+static void new_terminal_cmd(const char *cmd, const char *title)
+{
+	struct win *w;
+	struct tgroup *g;
+	struct term *t;
+	int cols_init = 64, rows_init = 20;
+
+	if (!nt_cfg_loaded)
+		nt_settings_load();
+	if (nt_def_size == 0) { cols_init = 64; rows_init = 18; }
+	else if (nt_def_size == 1) { cols_init = 76; rows_init = 18; }
+	else { cols_init = 80; rows_init = 20; }
+	if (cols_init * FW + TSBW + 16 > SW)
+		cols_init = (SW - TSBW - 16) / FW;
+	if (TTABH + rows_init * FH + 64 > SH)
+		rows_init = (SH - 64 - TTABH) / FH;
+
+#ifdef APPDISK
+	pfc_free_unused(NULL);	/* (a shell's programs need the room more) */
+#endif
+
+	w = new_win(cols_init * FW + TSBW, TTABH + rows_init * FH, title ? title : "NugTerm", &term_ops);
+	g = calloc(1, sizeof(*g));
+	if (!w || !g) {
+		free(w);
+		free(g);
+		return;
+	}
+	w->icon = I_COUNT + WMI_TERMINAL;
+	w->flags = WF_GROW;
+	w->minw = 20 * FW + TSBW;
+	w->minh = TTABH + 4 * FH;
+	t = term_spawn_tab(w, g, cmd);
+	if (!t) {
+		free(w);
+		free(g);
+		alert("No more terminals can be opened.\nClose one first.", "OK", NULL, NULL);
+		return;
+	}
+	g->tabs[0] = t;
+	g->ntabs = 1;
+	g->cur = 0;
+	w->data = t;
+	center_new(w);
+	win_add(w);
 }
 
 static void new_terminal(void)
@@ -20248,6 +20511,112 @@ static void wp_list(struct win *w)
 	struct wallp *p = w->data;
 	char loc[100];
 
+	if (dicons[pf_vol].state != VS_HFS) {
+		p->listed = 2;
+		strcpy(p->msg, wpt(T_NOFOLD));
+		return;
+	}
+	pf_at(loc);
+	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), (char *)0);
+	loc[strlen(loc) - 1] = 0;	/* (the folder: no colon after) */
+	p->listed = 1;
+	p->n = 0;
+	strcpy(p->msg, wpt(T_LOOK));
+	hfs_ask(wp_listed, 0, "l", loc, NULL);
+}
+#endif
+
+/* Pattern, or Picture: the window's middle drawn again */
+static void wp_mode(struct win *w, int m)
+{
+	struct wallp *p = w->data;
+
+	if (p->mode == m)
+		return;
+	p->mode = m;
+	if (!m)
+		wp_pat_msg(p);
+	else if (!p->listed)
+		wp_list(w);
+	else
+		strcpy(p->msg, p->listed == 1 ? wpt(T_LOOK) :
+		       !p->n ? wpt(T_NOPICS) :
+		       !p->th_ok ? wpt(T_OPEN) : desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
+		       wpt(T_NOW) : wpt(T_USEIT));
+	wp_part(w, 0, 0, w->w, WBTN_Y - 4);
+}
+
+static void wp_scroll(struct win *w, int d)
+{
+	struct wallp *p = w->data;
+	int t = p->top + d;
+
+	if (t > p->n - WLN)
+		t = p->n - WLN;
+	if (t < 0)
+		t = 0;
+	if (t != p->top) {
+		p->top = t;
+		wp_list_part(w);
+	}
+}
+
+static void wp_pics_click(struct win *w, int x, int y)
+{
+	struct wallp *p = w->data;
+	int i;
+
+	if (x < WLX || x >= WLX + WLW || y < WLY + 1 || y >= WLY + WLH - 1)
+		return;
+	if (p->n > WLN && x >= WLX + WLW - WSB) {
+		wp_scroll(w, y < WLY + WLH / 2 ? -1 : 1);
+		return;
+	}
+	i = p->top + (y - WLY - 1) / WLR;
+	if (i < p->n)
+		wp_choose(w, i);
+}
+#endif
+
+/* Set Desktop (save 0), or Save: the pattern or the picture on the
+ * desktop -- kept, saved */
+#ifndef WALLPICS
+static void wp_save(struct wallp *p);
+#endif
+
+static void wp_apply(struct wallp *p, int save)
+{
+#ifdef WALLPICS
+	if (p->mode) {
+		u8 *c;
+
+		if (!p->img_ok) {	/* (the whole picture: read first, then this) */
+			if (p->cur < 0 || p->listed != 2) {
+				wp_msg(wpt(T_CHOOSE));
+				return;
+			}
+			if (!p->then) {
+				p->then = save ? 2 : 1;
+				wp_read_all(p);
+			}
+			wp_msg(wpt(T_OPEN));
+			return;
+		}
+		if (!(c = malloc(PIC_BYTES + 32))) {
+			wp_msg(wpt(T_NOMEM));
+			return;
+		}
+		memcpy(c, p->img, PIC_BYTES);
+		set_desk_picture(c, p->names[p->cur]);
+	} else
+		set_desk_pattern(p->pat);
+	if (save) {		/* (with the rest the desktop keeps: ~/.config/nugdesk/desktop or NugPrefs) */
+#ifdef NO_HFS
+		if (dicons[HOME_VOL].state != VS_UNIX) {
+			wp_msg("Home disk is not mounted.");
+			return;
+		}
+		prefs_save();
 		wp_msg("Saved in Home preferences.");
 		return;
 #else
@@ -22131,6 +22500,10 @@ static void switch_menu(void)
 	strcat(l, "...");
 	add_mitem(l, A_APPSW, 0xfd, 1);
 	add_mitem("", A_NONE, 0, 0);		/* (a line under About) */
+	if (!bar_app && !bar_bops) {
+		add_mitem("Settings...", A_TERMITEM, TI_SETTINGS, 1);
+		add_mitem("", A_NONE, 0, 0);
+	}
 	/* app's NUG_APP items (empty-title menu): under About, before Maximize */
 	if (bar_app && bar_app->menus) {
 		const u8 *p = bar_app->menus, *e = p + bar_app->menus_len;
@@ -22458,12 +22831,8 @@ static void app_switch(int i)
 	}
 }
 
-/* NugTerm's menus: File, Edit, View (its sizes, clearing, its settings) */
-enum { TI_NEW = 1, TI_CLOSE, TI_COPYSCR, TI_PASTE, TI_SAVE, TI_COPY, TI_ALL, TI_SIZE1, TI_SIZE2,
-       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD, TI_GLASS };
-
 /* the most rows and columns that fit on the screen */
-static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - 2) / FH); }
+static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - TTABH - 2) / FH); }
 static int nt_max_cols(void) { return min(TCOLS, (SW - 2 - TSBW) / FW); }
 
 static void term_menu_build(int m)
@@ -22473,6 +22842,9 @@ static void term_menu_build(int m)
 	char l[16], *p;
 
 	if (m == 0) {
+		add_mitem("New Tab", A_TERMITEM, TI_NEWTAB, t && t->grp && t->grp->ntabs < NTABS);
+		add_mitem("Close Tab", A_TERMITEM, TI_CLOSETAB, t != NULL);
+		add_mitem("", A_NONE, 0, 0);
 		add_mitem("New NugTerm", A_TERMITEM, TI_NEW, 1);
 #ifdef EDITOR
 		add_mitem("Save Text As...", A_TERMITEM, TI_SAVE, t != NULL);
@@ -22636,7 +23008,7 @@ static void term_size(struct win *w, int cols, int rows)
 	struct rect was = w_outer(w);
 
 	w->w = cols * FW + TSBW;
-	w->h = rows * FH;
+	w->h = TTABH + rows * FH;
 	if (w->x + w->w + 1 > SW)
 		w->x = max(0, (SW - 1 - w->w) & ~7);
 	if (w->y + w->h + grow_h(w) + 1 > SH)
@@ -22659,6 +23031,10 @@ static void term_item(int i)
 
 	if (i == TI_NEW) {
 		new_terminal();
+		return;
+	}
+	if (i == TI_SETTINGS) {
+		dock_launch("NugTerm Settings");
 		return;
 	}
 	if (i == TI_BELL || i == TI_UNDER || i == TI_JUMP || i == TI_DARK || i == TI_BOLD ||
@@ -22688,6 +23064,15 @@ static void term_item(int i)
 		return;
 	t = w->data;
 	switch (i) {
+	case TI_NEWTAB:
+		term_add_tab(w, NULL);
+		break;
+	case TI_CLOSETAB:
+		if (t->grp)
+			term_close_tab(w, t->grp->cur);
+		else
+			try_close(w);
+		break;
 	case TI_CLOSE:
 		try_close(w);
 		break;
@@ -27439,9 +27824,18 @@ int main(int argc, char **argv)
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops == &term_ops) {
 				struct term *t = wins[i]->data;
+				struct tgroup *g = t->grp;
+				int ti;
 
-				FD_SET(t->fd, &rd);
-				maxfd = max(maxfd, t->fd);
+				if (g) {
+					for (ti = 0; ti < g->ntabs; ti++) {
+						FD_SET(g->tabs[ti]->fd, &rd);
+						maxfd = max(maxfd, g->tabs[ti]->fd);
+					}
+				} else {
+					FD_SET(t->fd, &rd);
+					maxfd = max(maxfd, t->fd);
+				}
 			}
 		for (i = 0; i < NWATCH; i++)
 			if (watch[i].read) {
@@ -27654,30 +28048,61 @@ int main(int argc, char **argv)
 		}
 		for (i = 0; n > 0 && i < nwins; i++) {
 			struct win *w = wins[i];
-			struct term *t = w->data;
-			int k, j, budget = 4096;
+			struct term *active;
+			struct tgroup *g;
+			int ti, ntabs_w;
 
-			if (w->ops != &term_ops || !FD_ISSET(t->fd, &rd))
+			if (w->ops != &term_ops)
 				continue;
-			while (budget > 0) {
-				k = read(t->fd, buf, sizeof(buf));
-				if (k > 0) {
-					for (j = 0; j < k; j++)
-						term_put(w, buf[j]);
-					budget -= k;
-				} else {
-					if (k == 0 || errno != EAGAIN) {	/* its shell is gone */
-						t->pid = 0;
+			active = w->data;
+			g = active->grp;
+			ntabs_w = g ? g->ntabs : 1;
+			for (ti = 0; ti < ntabs_w; ti++) {
+				struct term *t = g ? g->tabs[ti] : active;
+				int k, j, budget = 4096, gone = 0;
+
+				if (!FD_ISSET(t->fd, &rd))
+					continue;
+				w->data = t;
+				while (budget > 0) {
+					k = read(t->fd, buf, sizeof(buf));
+					if (k > 0) {
+						for (j = 0; j < k; j++)
+							term_put(w, buf[j]);
+						budget -= k;
+					} else {
+						if (k == 0 || errno != EAGAIN)
+							gone = 1;
+						break;
+					}
+				}
+				w->data = active;
+				if (gone) {
+					t->pid = 0;
+					if (g && g->ntabs > 1) {
+						term_close_tab(w, ti);
+						active = w->data;
+						ntabs_w = g->ntabs;
+						ti--;
+					} else {
 						win_close(w);
 						i = nwins;
+						break;
 					}
-					break;
 				}
 			}
 		}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops == &term_ops)
 				term_flush(wins[i]);
+		if (unlink("/tmp/.nugterm_cfg_reload") == 0) {
+			nt_settings_load();
+			for (i = 0; i < nwins; i++)
+				if (wins[i]->ops == &term_ops) {
+					((struct term *)wins[i]->data)->drawn_ok = 0;
+					win_redraw(wins[i]);
+				}
+		}
 		{
 			static long long house_ms;
 			if (loop_ms - house_ms >= 100 || n == 0) {

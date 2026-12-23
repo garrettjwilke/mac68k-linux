@@ -3483,15 +3483,21 @@ static void build_menu_desk(int which)
 		add_mitem("About mac68k Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 		add_mitem("", A_NONE, 0, 0);
+#ifdef NUGDESK_ONLY
+		maxrun = 20 - menu_n - 3;	/* (space kept for the items below) */
+#else
 		maxrun = 20 - menu_n - 5;	/* (space kept for the items below) */
+#endif
 		if (maxrun > MAXWIN)
 			maxrun = MAXWIN;
 		if (maxrun > 0 && add_running_items(maxrun))
 			add_mitem("", A_NONE, 0, 0);
 		add_mitem("Restart", A_RESTART, 0, 1);
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
+#ifndef NUGDESK_ONLY
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
+#endif
 	}
 #ifdef FINDER
 	else if (which == 2) {		/* View: the folder in front's */
@@ -20283,13 +20289,6 @@ static void wp_set_bit(struct win *w, int r, int c, int v)
 	wp_pat_msg(p);
 	wp_part(w, WFX + c * WC, WFY + r * WC, WFX + (c + 1) * WC + 1, WFY + (r + 1) * WC + 1);
 	wp_part(w, WPVX, WPVY, WPVX + WPVW, WPVY + WPVH);
-	wp_msg_part(w);
-	if (p->sel >= 0) {		/* (no swatch chosen now) */
-		p->sel = -1;
-		wp_pal_part(w);
-	}
-}
-
 static void wp_click(struct win *w, int x, int y, int dbl)
 {
 	struct wallp *p = w->data;
@@ -27100,8 +27099,11 @@ static void keys_to_front(const char *s, int n)
 	else if (n == 2 && s[0] == 033 && (s[1] == 'w' || s[1] == 'W')) {
 		if (f && !(f->flags & WF_MODAL))
 			try_close(f);
-	} else if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'q' || s[1] == 'Q'))
+	}
+#ifndef NUGDESK_ONLY
+	else if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'q' || s[1] == 'Q'))
 		quit = 1;
+#endif
 #ifdef MACDISK
 	else if (!modal() && n == 1 && s[0] == 'E' - '@' && is_mac(dsel))	/* Command-E */
 		eject(dsel);

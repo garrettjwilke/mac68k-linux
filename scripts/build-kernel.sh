@@ -71,7 +71,8 @@ else
 fi
 
 if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || [ "$have_con" != "$want_con" ] || \
-   [ "$have_flp" != "$want_flp" ] || ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
+   [ "$have_flp" != "$want_flp" ] || ! grep -q "^CONFIG_FONT_6x11=y" "$O/.config" || \
+   ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
   flag=$([ "$want" = y ] && echo --enable || echo --disable)
   cflag=$([ "$want_con" = y ] && echo --enable || echo --disable)
   fflag=$([ "$want_flp" = y ] && echo --enable || echo --disable)
@@ -79,12 +80,11 @@ if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || [ "$have_con" != "$wa
     $flag SERIAL_CORE $flag SERIAL_CORE_CONSOLE \
     $flag SERIAL_MACPLUS_SCC $flag SERIAL_MACPLUS_SCC_CONSOLE \
     $cflag FRAMEBUFFER_CONSOLE $cflag FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER \
-    $cflag FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION $cflag FONTS $cflag FONT_6x11 \
+    $cflag FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION \
     $cflag VT_CONSOLE $cflag FB_NOTIFY \
+    --enable FONT_SUPPORT --enable FONTS --enable FONT_6x11 \
+    --disable FONT_8x8 --disable FONT_8x16 \
     $fflag MACPLUS_FLOPPY
-  if [ "$want_con" = y ]; then
-    scripts/config --file "$O/.config" --disable FONT_8x8 --disable FONT_8x16
-  fi
   if [ "$want" = y ]; then
     scripts/config --file "$O/.config" --set-val LOG_BUF_SHIFT 12
   fi

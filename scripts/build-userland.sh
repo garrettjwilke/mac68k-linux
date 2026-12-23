@@ -185,7 +185,9 @@ fi
 PRO
 
 # 6. NugDesk (from src/apps/nugdesk/)
-${CROSS}gcc --sysroot="$SYSROOT" -DMACPLUS -DNO_HFS $NUGDESK_CFLAGS \
+NUGDESK_MODE_DEFS=""
+[ -z "$CONSOLE" ] && NUGDESK_MODE_DEFS="-DNUGDESK_ONLY"
+${CROSS}gcc --sysroot="$SYSROOT" -DMACPLUS -DNO_HFS $NUGDESK_MODE_DEFS $NUGDESK_CFLAGS \
   -I"$REPO/src/sdk/include" -I"$REPO/build/sdk/include" -I"$REPO/src/sdk/lib" \
   -I"$REPO/src/mackerel-linux/arch/m68k/include" \
   -Os $CPU_CFLAGS -msep-data -fno-common \

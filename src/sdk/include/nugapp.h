@@ -250,6 +250,17 @@ int nug_font_ascent(int font);
 int nug_text_w(int font, const char *s, int n);
 int nug_text_fit(int font, const char *s, int n, int max_w);
 
+/* Styled text rendering flags for nug_text_styled(). */
+enum {
+	NUG_TS_BOLD   = 0x01,
+	NUG_TS_ITALIC = 0x02,
+	NUG_TS_UNDER  = 0x04,
+	NUG_TS_STRIKE = 0x08,
+	NUG_TS_DOUBLE = 0x10,	/* 2x scaled heading */
+	NUG_TS_SMALL  = 0x20,	/* compact/small text */
+};
+void nug_text_styled(int win, int x, int y, int font, int style, const char *s, int n);
+
 /*
  * Menus: the menu bar's, as on the Mac, while your app is in front -- the
  * triangle menu, the application menu (your app's name, bold: the apps

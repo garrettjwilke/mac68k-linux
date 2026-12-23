@@ -20304,8 +20304,6 @@ static void wp_apply(struct wallp *p, int save)
 		wp_msg("Desktop pattern applied.");
 	}
 #endif
-}
-
 static int wp_fat_at(int x, int y, int *r, int *c)
 {
 	if (x < WFX + 1 || y < WFY + 1 || x >= WFX + 8 * WC || y >= WFY + 8 * WC)
@@ -23866,10 +23864,14 @@ again:
 			app_flush(c, 1);
 			if (w) {
 				if (on) {
+					struct win *was = front();
+					int was_tile = w->tile;
+					int was_shaded = w->shaded;
+
 					w->tile = 0;
 					w->shaded = 0;
 					w->flags |= WF_MODAL | (dith ? WF_DITHER : 0);
-					if (front() != w) {
+					if (was != w) {
 						int idx = win_index(w);
 
 						if (idx < nwins) {
@@ -23881,14 +23883,24 @@ again:
 					if (dith) {
 						dock_shown = 0;
 						dock_hot = -1;
+						repaint(R(0, 0, SW, SH));
+					} else if (was_tile) {
+						repaint(R(0, 0, SW, SH));
+					} else if (was != w || was_shaded) {
+						repaint(w_outer(w));
+						if (was && was != w)
+							repaint(w_title(was));
+					} else {
+						repaint(w_title(w));
 					}
-					repaint(R(0, 0, SW, SH));
 				} else {
 					int was = (w->flags & WF_DITHER) != 0;
 
 					w->flags &= ~(WF_MODAL | WF_DITHER);
 					if (was)
 						repaint(R(0, 0, SW, SH));
+					else if (!w->tile)
+						repaint(w_title(w));
 				}
 			}
 			break;

@@ -2265,6 +2265,159 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 	nug_bits_stride(win, x, y, w, h, bits, (w + 15) / 16, how);
 }
 
+/* Styled text: fast path for plain/under/strike/Chicago-bold, and a shared 1bpp
+ * scratch strip for bold/italic/2x-double/small monospace runs. */
+static unsigned short ts_buf[40 * 26];	/* up to 640px wide x 26px tall */
+
+static unsigned short expand_2x_6(unsigned char g)
+{
+	unsigned short out = 0;
+	int b;
+
+	for (b = 0; b < 6; b++) {
+		if (g & (0x80 >> b))
+			out |= (unsigned short)(0xC000u >> (b * 2));
+	}
+	return out;
+}
+
+void nug_text_styled(int win, int x, int y, int font, int style, const char *s, int n)
+{
+	int tw, fh;
+
+	if (n <= 0 || !s)
+		return;
+	if (n > 100)
+		n = 100;
+
+	/* Fast path: plain, underline, strikethrough, or Chicago 12 bold */
+	if (style == 0 ||
+	    (style & ~(NUG_TS_UNDER | NUG_TS_STRIKE)) == 0 ||
+	    (font == NUG_SYSTEM && !(style & (NUG_TS_ITALIC | NUG_TS_DOUBLE | NUG_TS_SMALL)))) {
+		tw = nug_text_w(font, s, n);
+		fh = nug_font_h(font);
+		nug_text(win, x, y, font,
+			 (font == NUG_MONO && !(style & NUG_TS_BOLD)) ? NUG_CELLS : NUG_TEXT_BLACK,
+			 s, n);
+		if (style & NUG_TS_BOLD)
+			nug_text(win, x + 1, y, font, NUG_TEXT_BLACK, s, n);
+		if (style & NUG_TS_UNDER)
+			nug_fill(win, x, y + fh - 1, x + tw, y + fh, NUG_BLACK);
+		if (style & NUG_TS_STRIKE)
+			nug_fill(win, x, y + fh / 2, x + tw, y + fh / 2 + 1, NUG_BLACK);
+		return;
+	}
+
+#ifdef NUGAPP_DIRECT_MONO
+	/* 2x scaled heading (12x26 per char from 6x13 mono) */
+	if (style & NUG_TS_DOUBLE) {
+		int max_c = 52;
+		int cn = n > max_c ? max_c : n;
+		int px_w = cn * 12 + 2;
+		int stride = (px_w + 15) / 16;
+		int r, i;
+
+		if (stride > 40)
+			stride = 40;
+		memset(ts_buf, 0, (size_t)stride * 26 * sizeof(unsigned short));
+		for (r = 0; r < 13; r++) {
+			unsigned short *row0 = ts_buf + (r * 2) * stride;
+			unsigned short *row1 = ts_buf + (r * 2 + 1) * stride;
+			int slant = (style & NUG_TS_ITALIC) ? (r < 4 ? 2 : (r >= 9 ? 0 : 1)) : 0;
+
+			for (i = 0; i < cn; i++) {
+				unsigned char ch = (unsigned char)s[i];
+				unsigned char g = (ch >= 32 && ch < 127)
+					? font6x13[(ch - 32) * 13 + r] : 0;
+				unsigned short bits;
+				int bx, wi, sh;
+
+				if (!g)
+					continue;
+				bits = expand_2x_6(g);
+				if (style & NUG_TS_BOLD)
+					bits |= (unsigned short)(bits >> 1);
+				bx = i * 12 + slant;
+				wi = bx >> 4;
+				sh = bx & 15;
+				if (wi < stride) {
+					row0[wi] |= (unsigned short)(bits >> sh);
+					row1[wi] |= (unsigned short)(bits >> sh);
+				}
+				if (sh && wi + 1 < stride) {
+					row0[wi + 1] |= (unsigned short)(bits << (16 - sh));
+					row1[wi + 1] |= (unsigned short)(bits << (16 - sh));
+				}
+			}
+		}
+		nug_bits_stride(win, x, y, px_w, 26, ts_buf, stride, NUG_OR);
+		if (style & NUG_TS_UNDER)
+			nug_fill(win, x, y + 24, x + cn * 12, y + 26, NUG_BLACK);
+		if (style & NUG_TS_STRIKE)
+			nug_fill(win, x, y + 12, x + cn * 12, y + 14, NUG_BLACK);
+		return;
+	}
+
+	/* 1x styled mono (bold, italic, small) */
+	{
+		static const unsigned char small_rows[11] = { 0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 12 };
+		int is_small = (style & NUG_TS_SMALL) != 0;
+		int h = is_small ? 11 : 13;
+		int yoff = is_small ? 2 : 0;
+		int px_w = n * 6 + 2;
+		int stride = (px_w + 15) / 16;
+		int r, i;
+
+		if (stride > 40)
+			stride = 40;
+		memset(ts_buf, 0, (size_t)stride * (size_t)h * sizeof(unsigned short));
+		for (r = 0; r < h; r++) {
+			int sr = is_small ? small_rows[r] : r;
+			unsigned short *row = ts_buf + r * stride;
+			int slant = (style & NUG_TS_ITALIC) ? (sr < 4 ? 2 : (sr >= 9 ? 0 : 1)) : 0;
+
+			for (i = 0; i < n; i++) {
+				unsigned char ch = (unsigned char)s[i];
+				unsigned char g = (ch >= 32 && ch < 127)
+					? font6x13[(ch - 32) * 13 + sr] : 0;
+				unsigned short bits;
+				int bx, wi, sh;
+
+				if (!g)
+					continue;
+				bits = (unsigned short)((unsigned short)g << 8);
+				if (style & NUG_TS_BOLD)
+					bits |= (unsigned short)(bits >> 1);
+				bx = i * 6 + slant;
+				wi = bx >> 4;
+				sh = bx & 15;
+				if (wi < stride)
+					row[wi] |= (unsigned short)(bits >> sh);
+				if (sh && wi + 1 < stride)
+					row[wi + 1] |= (unsigned short)(bits << (16 - sh));
+			}
+		}
+		nug_bits_stride(win, x, y + yoff, px_w, h, ts_buf, stride, NUG_OR);
+		tw = n * 6;
+		if (style & NUG_TS_UNDER)
+			nug_fill(win, x, y + 12, x + tw, y + 13, NUG_BLACK);
+		if (style & NUG_TS_STRIKE)
+			nug_fill(win, x, y + 6, x + tw, y + 7, NUG_BLACK);
+		return;
+	}
+#else
+	tw = nug_text_w(font, s, n);
+	fh = nug_font_h(font);
+	nug_text(win, x, y, font, NUG_TEXT_BLACK, s, n);
+	if (style & NUG_TS_BOLD)
+		nug_text(win, x + 1, y, font, NUG_TEXT_BLACK, s, n);
+	if (style & NUG_TS_UNDER)
+		nug_fill(win, x, y + fh - 1, x + tw, y + fh, NUG_BLACK);
+	if (style & NUG_TS_STRIKE)
+		nug_fill(win, x, y + fh / 2, x + tw, y + fh / 2 + 1, NUG_BLACK);
+#endif
+}
+
 void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how)
 {
 	int words = (w + 15) / 16, rows, r;

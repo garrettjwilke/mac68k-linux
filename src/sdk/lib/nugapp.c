@@ -585,7 +585,7 @@ static int parse(struct nug_event *e)
 			memcpy(nug_desk_pat, in + 20 + field(in, 7), 8);
 		e->type = -1;			/* (not the app's) */
 		break;
-	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); ptr_b = 1; goto ptr;
+	case NE_DOWN: e->type = NUG_DOWN; ctx_win = e->win; e->clicks = field(in, 2); ptr_b = 1; goto ptr;
 	case NE_UP: e->type = NUG_UP; ptr_b = 0; goto ptr;
 	case NE_MENU: {
 		struct nm_item *it = nm_find(field(in, 0));

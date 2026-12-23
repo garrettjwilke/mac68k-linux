@@ -21606,8 +21606,8 @@ static void aw_click(struct win *w, int x, int y, int dbl)
 	short f[3] = { x, y, dbl ? 2 : 1 };
 
 	a->down = 1;
-	a->lx = x;
-	a->ly = y;
+	a->lx = a->rcx = x;
+	a->ly = a->rcy = y;
 	app_send(a->c, NE_DOWN, a->id, f, 3, NULL, 0);
 }
 
@@ -25175,7 +25175,8 @@ static void menu_layout(struct win *owner, int which)
 	int i, w = 0, keys = 0;
 
 	menu_owner = owner;
-	menu_n = 0;
+	if (!menu_ctx || ctx_build_cb)
+		menu_n = 0;
 	if (menu_ctx) {
 		menu_x = ctx_x;
 		menu_y = ctx_y;
@@ -25266,6 +25267,8 @@ static void open_context(int x, int y, void (*build)(void), void (*choose)(int, 
 	}
 	open_menu = CTX_MENU;
 	menu_hot = -1;
+	menu_tracking = button ? 1 : 0;
+	menu_sticky = button ? 0 : 1;
 	b = menu_rect();
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	under_bx = b.x0 >> 3;
@@ -25300,6 +25303,8 @@ static void open_ctx_ready(int x, int y, void (*choose)(int, int))
 	}
 	open_menu = CTX_MENU;
 	menu_hot = -1;
+	menu_tracking = button ? 1 : 0;
+	menu_sticky = button ? 0 : 1;
 	b = menu_rect();
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	under_bx = b.x0 >> 3;
@@ -26708,7 +26713,7 @@ static void mouse_up(void)
 #endif
 		if (it >= 0)
 			do_mitem(it);
-		else if (open_title_at(mx, my) == open_menu && !menu_sticky)
+		else if ((menu_ctx || open_title_at(mx, my) == open_menu) && !menu_sticky)
 			menu_sticky = 1;	/* clicked: stays open for a click */
 		else
 			close_menu();

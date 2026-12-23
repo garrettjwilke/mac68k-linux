@@ -69,6 +69,11 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 #include "font6x13.h"
 #define NUGAPP_DIRECT_MONO 1
 #endif
+#if __has_include("romfont.h") && __has_include("font6x11.h")
+#include "romfont.h"
+#define NUGAPP_DIRECT_SYS 1
+static int sys_font_ready;
+#endif
 static struct macplus_cursor *skc;
 static int skc_held;
 static int scr_stride;
@@ -1942,85 +1947,70 @@ static int scr_cut(int win, int *x0, int *y0, int *x1, int *y1)
 	return *x0 < *x1 && *y0 < *y1;
 }
 
+/* Direct framebuffer 68000/68020 ASM primitives (draw68000.S & draw_direct68k.S) */
+extern void fill_rows(unsigned char *p, long stride, long h, long longs,
+		      long m0, long m1, const unsigned long *tab, long how);
+extern void text_row(unsigned char *row, const unsigned short *const *gp,
+		     const unsigned char *wid, long n, long nb, long r2, long white);
+extern void mono6x13_cells_asm(unsigned char *dst, long stride,
+			       const unsigned char *font, const char *s,
+			       long n, long bitoff, long inv);
+extern void blit_1bpp_shift_asm(unsigned char *dst, long dstride,
+				const unsigned short *src, long sstride_w,
+				long w, long h, long bitoff);
+extern void scroll_fb_rect_asm(unsigned char *fb, long stride,
+			       long b0, long b1, long m0, long m1,
+			       long r0, long r1, long dy);
+
 /* pat: NUG_WHITE ... NUG_DIM, or 5 with p (its corner at px, py: screen) */
 static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned char *p, int px, int py)
 {
 	unsigned char *row = scr + y0 * scr_stride;
+	int b0 = x0 >> 3, b1 = (x1 - 1) >> 3;
+	unsigned char m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
+	unsigned long tab[8];
+	long how, longs = 0;
+	int i, mid;
 
 	ptr_guard(x0, y0, x1, y1);
-	int y, b0 = x0 >> 3, b1 = (x1 - 1) >> 3, b;
-	unsigned char m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
-
 	if (b0 == b1)
 		m0 &= m1;
-	for (y = y0; y < y1; y++, row += scr_stride) {
-		unsigned char v = pat == NUG_BLACK ? 0xff : pat == NUG_GRAY ? ((y & 1) ? 0x55 : 0xaa) :
-				  pat == NUG_DIM ? ((y & 1) ? 0xaa : 0x55) :
-				  pat == 5 ? (unsigned char)(p[(y - py) & 7] >> (px & 7) |
-							     p[(y - py) & 7] << (8 - (px & 7))) : 0;
+	for (i = 0; i < 8; i++) {
+		int y = y0 + i;
+		unsigned char v;
 
-		if (pat == NUG_INVERT) {
-			row[b0] ^= m0;
-#ifdef __mc68020__
-			{
-				unsigned char *q = row + b0 + 1;
-				int rem = b1 - b0 - 1;
-				while (rem >= 4) {
-					*(unsigned long *)q ^= 0xffffffffUL;
-					q += 4;
-					rem -= 4;
-				}
-				while (rem-- > 0)
-					*q++ ^= 0xff;
+		if (pat == NUG_BLACK || pat == NUG_INVERT)
+			v = 0xff;
+		else if (pat == NUG_GRAY)
+			v = (y & 1) ? 0x55 : 0xaa;
+		else if (pat == NUG_DIM)
+			v = (y & 1) ? 0x55 : 0xaa;	/* fill_rows dim: bits to KEEP (~mask) */
+		else if (pat == 5) {
+			unsigned char b = p[(y - py) & 7];
+			int sh = px & 7;
+
+			v = sh ? (unsigned char)(b >> sh | b << (8 - sh)) : b;
+		} else
+			v = 0;
+		tab[i] = (unsigned long)v * 0x01010101UL;
+	}
+	how = pat == NUG_INVERT ? 1 : pat == NUG_DIM ? 2 : 0;
+	if (b1 > b0) {
+		how |= 0x800;		/* last byte under m1 */
+		mid = b1 - b0 - 1;
+		if (mid > 0) {
+			if (((long)(row + b0 + 1)) & 1) {
+				how |= 0x100;	/* leading odd byte */
+				mid--;
 			}
-#else
-			for (b = b0 + 1; b < b1; b++)
-				row[b] ^= 0xff;
-#endif
-			if (b0 != b1)
-				row[b1] ^= m1;
-		} else if (pat == NUG_DIM) {
-			row[b0] &= ~(v & m0);
-#ifdef __mc68020__
-			{
-				unsigned char *q = row + b0 + 1;
-				int rem = b1 - b0 - 1;
-				unsigned long kv = ~((unsigned long)v * 0x01010101UL);
-				while (rem >= 4) {
-					*(unsigned long *)q &= kv;
-					q += 4;
-					rem -= 4;
-				}
-				while (rem-- > 0)
-					*q++ &= ~v;
-			}
-#else
-			for (b = b0 + 1; b < b1; b++)
-				row[b] &= ~v;
-#endif
-			if (b0 != b1)
-				row[b1] &= ~(v & m1);
-		} else {
-			row[b0] = (row[b0] & ~m0) | (v & m0);
-			if (b0 != b1) {
-#ifdef __mc68020__
-				unsigned char *q = row + b0 + 1;
-				int rem = b1 - b0 - 1;
-				unsigned long v32 = (unsigned long)v * 0x01010101UL;
-				while (rem >= 4) {
-					*(unsigned long *)q = v32;
-					q += 4;
-					rem -= 4;
-				}
-				while (rem-- > 0)
-					*q++ = v;
-#else
-				memset(row + b0 + 1, v, b1 - b0 - 1);
-#endif
-				row[b1] = (row[b1] & ~m1) | (v & m1);
-			}
+			longs = mid >> 2;
+			if (mid & 2)
+				how |= 0x200;	/* trailing word */
+			if (mid & 1)
+				how |= 0x400;	/* trailing byte */
 		}
 	}
+	fill_rows(row + b0, scr_stride, y1 - y0, longs, m0, m1, tab, how);
 }
 
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
@@ -2108,9 +2098,11 @@ static void scr_text_mono(int sx, int sy, int color, const char *s, int n)
 	int r, i, clear = (color == NUG_TEXT_WHITE || color == NUG_CELLS_INVERSE);
 	int x_byte = sx >> 3, nb0 = sx & 7;
 
-	if (color == NUG_CELLS || color == NUG_CELLS_INVERSE)
-		scr_fill(sx, sy, sx + n * 6, sy + 13,
-			 color == NUG_CELLS ? NUG_WHITE : NUG_BLACK, NULL, 0, 0);
+	if (color == NUG_CELLS || color == NUG_CELLS_INVERSE) {
+		mono6x13_cells_asm(scr + sy * scr_stride + x_byte, scr_stride,
+				   font6x13, s, n, nb0, color == NUG_CELLS_INVERSE);
+		return;
+	}
 	for (r = 0; r < 13; r++) {
 		unsigned char *dst = scr + (sy + r) * scr_stride + x_byte;
 		unsigned long acc = 0;
@@ -2156,6 +2148,31 @@ static void scr_text_mono(int sx, int sy, int color, const char *s, int n)
 }
 #endif
 
+#ifdef NUGAPP_DIRECT_SYS
+static void scr_text_sys(int sx, int sy, int white, const char *s, int n)
+{
+	const unsigned short *gp[200];
+	unsigned char wd[200];
+	int i, r;
+
+	if (!sys_font_ready) {
+		font_load();
+		sys_font_ready = 1;
+	}
+	for (i = 0; i < n; i++) {
+		int c = (unsigned char)s[i] - CH_FIRST;
+
+		if (c < 0 || c >= CH_COUNT)
+			c = '?' - CH_FIRST;
+		gp[i] = fbits[c];
+		wd[i] = fwid[c];
+	}
+	for (r = 0; r < rf_h; r++)
+		text_row(scr + (sy + r) * scr_stride + (sx >> 3),
+			 gp, wd, n, sx & 7, r * 2, white);
+}
+#endif
+
 void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 {
 	short f[4] = { x, y, font, color };
@@ -2167,13 +2184,34 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 	if (clip_on && outside(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font)))
 		return;
 #ifdef NUGAPP_DIRECT_MONO
-	if (nug_direct(win) && scr && font == NUG_MONO && !clip_on &&
-	    x >= 0 && y >= 0 && x + n * 6 <= dr[win].w && y + 13 <= dr[win].h) {
+	if (nug_direct(win) && scr && font == NUG_MONO &&
+	    x >= 0 && y >= 0 && x + n * 6 <= dr[win].w && y + 13 <= dr[win].h &&
+	    (!clip_on || win != cwin ||
+	     (x >= cx0 && y >= cy0 && x + n * 6 <= cx1 && y + 13 <= cy1))) {
 		int sx = x + dr[win].x, sy = y + dr[win].y;
 		pend_wait(win, x, y, x + n * 6, y + 13);
 		ptr_guard(sx, sy, sx + n * 6, sy + 13);
 		scr_text_mono(sx, sy, color, s, n);
 		return;
+	}
+#endif
+#ifdef NUGAPP_DIRECT_SYS
+	if (nug_direct(win) && scr && font == NUG_SYSTEM &&
+	    (color == NUG_TEXT_BLACK || color == NUG_TEXT_WHITE)) {
+		int tw = nug_text_w(NUG_SYSTEM, s, n);
+		int fh = sys_font_ready ? rf_h : sys_h;
+
+		/* text_row may spill up to 2px past advance on italic/kerned glyphs */
+		if (x >= 0 && y >= 0 && x + tw + 2 <= dr[win].w && y + fh <= dr[win].h &&
+		    (!clip_on || win != cwin ||
+		     (x >= cx0 && y >= cy0 && x + tw + 2 <= cx1 && y + fh <= cy1))) {
+			int sx = x + dr[win].x, sy = y + dr[win].y;
+
+			pend_wait(win, x, y, x + tw + 2, y + fh);
+			ptr_guard(sx, sy, sx + tw + 2, sy + fh);
+			scr_text_sys(sx, sy, color == NUG_TEXT_WHITE, s, n);
+			return;
+		}
 	}
 #endif
 	ptr_desk(win);
@@ -2250,13 +2288,15 @@ void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *
 			}
 			return;
 		}
-		/* any other all inside: its rows straight, a word shifted once,
-		 * without the checks for the window's edge below (a game's
-		 * pieces, a mask and a picture each) */
+		/* any other all inside: fast 68k/68020 ASM for NUG_COPY, or general loop */
 		if (x >= 0 && y >= 0 && x + w <= dr[win].w && y + h <= dr[win].h) {
 			int sx = x + dr[win].x, sh = sx & 7, b;
 			unsigned char *row = scr + (y + dr[win].y) * scr_stride + (sx >> 3);
 
+			if (how == NUG_COPY) {
+				blit_1bpp_shift_asm(row, scr_stride, bits, stride, w, h, sh);
+				return;
+			}
 			for (r = 0; r < h; r++, row += scr_stride) {
 				unsigned char *q = row;
 
@@ -2353,16 +2393,28 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 {
 	short f[6] = { x0, y0, x1, y1, dx, dy };
 
-	/* Fast path for leased NUG_DIRECT windows: scroll /dev/fb0 directly
-	 * when horizontally byte-aligned and no desktop commands are pending. */
-	if (nug_direct(win) && scr && !ntpend && !tpend_full && !(dx & 7) &&
-	    ((dr[win].x + x0) & 7) == 0 && ((dr[win].x + x1) & 7) == 0) {
+	/* Fast path for leased NUG_DIRECT windows: scroll /dev/fb0 directly. */
+	if (nug_direct(win) && scr) {
 		int sx0 = x0 < 0 ? 0 : x0;
 		int sy0 = y0 < 0 ? 0 : y0;
 		int sx1 = x1 > dr[win].w ? dr[win].w : x1;
 		int sy1 = y1 > dr[win].h ? dr[win].h : y1;
 
-		if (sx0 < sx1 && sy0 < sy1 && (dx || dy)) {
+		if (sx0 < sx1 && sy0 < sy1 && dx == 0 && dy != 0) {
+			int px0 = dr[win].x + sx0, px1 = dr[win].x + sx1;
+			int py0 = dr[win].y + sy0, py1 = dr[win].y + sy1;
+			int b0 = px0 >> 3, b1 = (px1 - 1) >> 3;
+			unsigned char m0 = 0xff >> (px0 & 7);
+			unsigned char m1 = 0xff << (7 - ((px1 - 1) & 7));
+
+			pend_wait(win, sx0, sy0, sx1, sy1);
+			ptr_guard(px0, py0, px1, py1);
+			scroll_fb_rect_asm(scr, scr_stride, b0, b1, m0, m1, py0, py1, dy);
+			return;
+		}
+		if (!ntpend && !tpend_full && !(dx & 7) &&
+		    ((dr[win].x + x0) & 7) == 0 && ((dr[win].x + x1) & 7) == 0 &&
+		    sx0 < sx1 && sy0 < sy1 && (dx || dy)) {
 			int b0 = (dr[win].x + sx0) >> 3;
 			int b1 = (dr[win].x + sx1) >> 3;
 			int db = dx >> 3;
@@ -2373,7 +2425,7 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 			if (nb > 0) {
 				int r, r0 = sy0 + dr[win].y, r1 = sy1 + dr[win].y;
 
-				ptr_off();
+				ptr_guard(dr[win].x + sx0, r0, dr[win].x + sx1, r1);
 				if (dy > 0) {
 					for (r = r1 - 1; r >= r0 + dy; r--)
 						memmove(scr + r * scr_stride + sb0 + db,
@@ -2602,6 +2654,28 @@ int nug_text_w(int font, const char *s, int n)
 		w += c >= 0 && c < count ? widths[c] : widths['?' - first];
 	}
 	return w;
+}
+
+int nug_text_fit(int font, const char *s, int n, int max_w)
+{
+	int w = 0, i;
+
+	if (n <= 0 || max_w <= 0)
+		return 0;
+	if (font == NUG_MONO) {
+		int fit = max_w / mono_w;
+
+		return fit < n ? fit : n;
+	}
+	for (i = 0; i < n && s[i]; i++) {
+		int c = (unsigned char)s[i] - first;
+		int cw = c >= 0 && c < count ? widths[c] : widths['?' - first];
+
+		if (w + cw > max_w)
+			break;
+		w += cw;
+	}
+	return i;
 }
 
 /* (the text boxes' editing: every app has it) */

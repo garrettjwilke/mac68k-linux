@@ -250,10 +250,10 @@ void nug_sb_draw(int win, struct nug_sidebar *sb, int win_w, int y0, int y1,
 	nug_fill(win, r.list_x0, y0, r.list_x1, y1, bg);
 	if (sb->count == 0) {
 		const char *msg = sb->empty_msg ? sb->empty_msg : "(empty)";
-		int mn = (int)strlen(msg);
+		int mn = nug_text_fit(NUG_SYSTEM, msg, (int)strlen(msg), max_w);
 
-		while (mn > 1 && nug_text_w(NUG_SYSTEM, msg, mn) > max_w)
-			mn--;
+		if (mn < 1 && msg[0])
+			mn = 1;
 		nug_text(win, r.list_x0 + 4, y0 + sb->pad_y + 2, NUG_SYSTEM, tc, msg, mn);
 	} else {
 		for (row = 0; row < rows && sb->top + row < sb->count; row++) {
@@ -263,10 +263,10 @@ void nug_sb_draw(int win, struct nug_sidebar *sb, int win_w, int y0, int y1,
 
 			if (!s)
 				s = "";
-			n = (int)strlen(s);
+			n = nug_text_fit(NUG_SYSTEM, s, (int)strlen(s), max_w);
+			if (n < 1 && s[0])
+				n = 1;
 			y = y0 + sb->pad_y + row * sb->row_h;
-			while (n > 1 && nug_text_w(NUG_SYSTEM, s, n) > max_w)
-				n--;
 			if (idx == sb->active) {
 				nug_fill(win, r.list_x0 + 2, y,
 					 r.list_x1 - 2, y + sb->row_h - 1,

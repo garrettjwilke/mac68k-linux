@@ -235,6 +235,7 @@ void nug_wait_ready(void);
 int nug_font_h(int font);
 int nug_font_ascent(int font);
 int nug_text_w(int font, const char *s, int n);
+int nug_text_fit(int font, const char *s, int n, int max_w);
 
 /*
  * Menus: the menu bar's, as on the Mac, while your app is in front -- the

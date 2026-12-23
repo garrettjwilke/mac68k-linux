@@ -53,10 +53,13 @@ build_lib() {
   ${CROSS}gcc $common_flags -c -o "$outdir/nugicon.o" "$REPO/src/sdk/lib/nugicon.c"
   ${CROSS}gcc $cpu -c -o "$outdir/str68000.o" "$REPO/src/sdk/lib/str68000.S"
   ${CROSS}gcc $cpu -c -o "$outdir/rowblit.o" "$REPO/src/sdk/lib/rowblit.S"
+  ${CROSS}gcc $cpu -c -o "$outdir/draw68000.o" "$REPO/src/sdk/lib/draw68000.S"
+  ${CROSS}gcc $cpu -c -o "$outdir/draw_direct68k.o" "$REPO/src/sdk/lib/draw_direct68k.S"
 
   rm -f "$lib"
   ${CROSS}ar rcs "$lib" \
-    "$outdir/nugapp.o" "$outdir/nugmodem.o" "$outdir/nugsidebar.o" "$outdir/nugicon.o" "$outdir/str68000.o" "$outdir/rowblit.o"
+    "$outdir/nugapp.o" "$outdir/nugmodem.o" "$outdir/nugsidebar.o" "$outdir/nugicon.o" \
+    "$outdir/str68000.o" "$outdir/rowblit.o" "$outdir/draw68000.o" "$outdir/draw_direct68k.o"
   echo "sdk: built $lib"
 }
 

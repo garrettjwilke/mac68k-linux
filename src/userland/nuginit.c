@@ -206,12 +206,22 @@ int main(void)
 {
 	static char *const rc[] = { "sh", "/etc/rc", 0 };
 	static char *const desk_argv[] = { "/bin/nugdesk", 0 };
-	static char *const desk_env[] = {
+	static char *const desk_env_base[] = {
 		"HOME=/root",
 		"PATH=/bin:/sbin:/usr/bin",
 		"TERM=linux",
 		0
 	};
+#ifdef HD_MOUNTS
+	static char *const desk_env_nugcc[] = {
+		"HOME=/root",
+		"PATH=/apps/.nugcc/bin:/bin:/sbin:/usr/bin",
+		"NUGCC_DIR=/apps/.nugcc",
+		"TERM=linux",
+		0
+	};
+#endif
+	char *const *desk_env = desk_env_base;
 	struct sigaction sa;
 	pid_t pid;
 	unsigned i;
@@ -235,8 +245,11 @@ int main(void)
 	if (mount("scsi1", "/root", "macfat", 0, 0) == 0)
 		touch("/tmp/.home");
 #ifdef HD_MOUNTS
-	if (mount("scsi2", "/apps", "macfat", 0, 0) == 0)
+	if (mount("scsi2", "/apps", "macfat", 0, 0) == 0) {
 		touch("/tmp/.apps");
+		if (access("/apps/.nugcc/bin", X_OK) == 0)
+			desk_env = desk_env_nugcc;
+	}
 	mkdir("/root/nugwiki", 0755);
 	mount("scsi3", "/root/nugwiki", "macfat", MS_RDONLY, 0);
 #endif

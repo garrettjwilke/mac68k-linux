@@ -20,3 +20,4 @@ disk_images/
 *.a
 *.gdb
 roms/MacSE.ROM
+ignore/

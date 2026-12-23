@@ -454,9 +454,9 @@ int main(void)
 	if (win < 0)
 		return 1;
 	nug_min_size(win, 30 * FW + SBW, 6 * FH);
+	draw_all();
 	if (spawn_shell() < 0)
 		return 1;
-	draw_all();
 
 	for (;;) {
 		fd_set rfds;

@@ -4779,6 +4779,9 @@ struct term {
 	int sel_on, sel_drag, words, serial;
 #endif
 	char cell[TROWS][TCOLS];
+	char drawn[TROWS][TCOLS];	/* last drawn cells at view == 0 */
+	int drawn_ok, drawn_cx, drawn_cy;
+	long long hold_until;		/* coalesce redraw briefly after CSI J */
 };
 
 /* the settings: beep at the bell, an underline for the cursor, a key typed
@@ -5015,6 +5018,24 @@ static void term_draw(struct win *w, struct rect r)
 
 	for (row = row0; row < row1; row++)
 		term_row(w, row, col0, col1);
+	if (t->view == 0 && !t->sel_on) {
+		if (t->drawn_ok) {
+			for (row = row0; row < row1; row++)
+				memcpy(&t->drawn[row][col0], &t->cell[row][col0], col1 - col0);
+			if (t->cy >= row0 && t->cy < row1 && t->cx >= col0 && t->cx < col1) {
+				t->drawn_cx = t->cx;
+				t->drawn_cy = t->cy;
+			}
+		} else if (row0 == 0 && row1 == t->rows && col0 == 0 && col1 == t->cols) {
+			for (row = 0; row < t->rows; row++)
+				memcpy(t->drawn[row], t->cell[row], t->cols);
+			t->drawn_cx = t->cx;
+			t->drawn_cy = t->cy;
+			t->drawn_ok = 1;
+		}
+	} else {
+		t->drawn_ok = 0;
+	}
 	/* what's past the cells */
 	if (nt_glass) {
 		glass_fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark);
@@ -5067,6 +5088,11 @@ static void term_flush(struct win *w)
 
 	if (quiet() || w->tile || w->shaded)
 		return;
+	if (t->hold_until) {
+		if (now_ms() < t->hold_until)
+			return;
+		t->hold_until = 0;
+	}
 	if (t->dirty0 < t->dirty1) {
 		d0 = min(d0, t->dirty0 + t->view);
 		d1 = max(d1, min(t->dirty1 + t->view, t->rows));
@@ -5084,9 +5110,46 @@ static void term_flush(struct win *w)
 	}
 	t->dirty0 = t->d0 = TROWS;
 	t->dirty1 = t->d1 = 0;
-	if (d0 < d1)
-		term_put_r(w, R(w->x, w->y + d0 * FH, w->x + w->w - TSBW,
-				w->y + min(d1 * FH, w->h)));
+	if (d0 < d1) {
+		if (t->drawn_ok && t->view == 0 && !t->sel_on &&
+		    !saver_on && w_clear(w) && !nt_glass) {
+			struct rect old = clip;
+			int row, cur_moved = (t->cx != t->drawn_cx || t->cy != t->drawn_cy);
+
+			/* Ensure old cursor row is also checked if cursor moved outside [d0, d1) */
+			if (cur_moved && t->drawn_cy >= 0 && t->drawn_cy < t->rows) {
+				if (t->drawn_cy < d0) d0 = t->drawn_cy;
+				if (t->drawn_cy + 1 > d1) d1 = t->drawn_cy + 1;
+			}
+			for (row = d0; row < d1; row++) {
+				int c, c0 = t->cols, c1 = 0;
+
+				for (c = 0; c < t->cols; c++) {
+					if (t->cell[row][c] != t->drawn[row][c] ||
+					    (cur_moved && ((row == t->cy && c == t->cx) ||
+							   (row == t->drawn_cy && c == t->drawn_cx)))) {
+						if (c < c0) c0 = c;
+						c1 = c + 1;
+					}
+				}
+				if (c0 < c1) {
+					struct rect rr = R(w->x + c0 * FW, w->y + row * FH,
+							   w->x + c1 * FW,
+							   min(w->y + (row + 1) * FH, w->y + w->h));
+					ptr_hide_r(rr);
+					clip = rr;
+					term_row(w, row, c0, c1);
+					memcpy(&t->drawn[row][c0], &t->cell[row][c0], c1 - c0);
+				}
+			}
+			clip = old;
+			t->drawn_cx = t->cx;
+			t->drawn_cy = t->cy;
+		} else {
+			term_put_r(w, R(w->x, w->y + d0 * FH, w->x + w->w - TSBW,
+					w->y + min(d1 * FH, w->h)));
+		}
+	}
 	if (t_thumb(w) != t->thumb_drawn)
 		term_put_r(w, R(w->x + w->w - TSBW, w->y, w->x + w->w, w->y + w->h));
 }
@@ -5111,6 +5174,19 @@ static int term_shift(struct win *w, int k)
 	/* (a byte cut by the scroll bar's edge: it, again) */
 	if (t->cols * FW + 8 > w->w - TSBW)
 		t->thumb_drawn = -2;
+	if (t->drawn_ok) {
+		if (k == -1) {
+			int r;
+
+			for (r = 0; r < t->rows - 1; r++)
+				memcpy(t->drawn[r], t->drawn[r + 1], t->cols);
+			memset(t->drawn[t->rows - 1], 0xff, t->cols);
+			if (t->drawn_cy > 0)
+				t->drawn_cy--;
+		} else {
+			t->drawn_ok = 0;
+		}
+	}
 	return 1;
 }
 
@@ -5198,6 +5274,7 @@ static void term_clear(struct win *w)
 	t->cy = 0;
 	t->dirty0 = 0;
 	t->dirty1 = t->rows;
+	t->drawn_ok = 0;
 }
 
 /* the bell: a beep, if it's wanted (not more than four a second) */
@@ -5434,6 +5511,8 @@ static void term_csi(struct win *w, char c)
 				memset(t->cell[i], ' ', TCOLS);
 			t->dirty1 = t->rows;
 		}
+		if (t->drawn_ok)
+			t->hold_until = now_ms() + 35;
 		break;
 	case 'K':
 		if (n == 0)
@@ -5699,7 +5778,7 @@ static int term_due(struct win *w)
 	if (t->sel_drag)
 		return 1;
 #endif
-	return t->sb_held || t->thumb_drag;
+	return t->sb_held || t->thumb_drag || t->hold_until != 0;
 }
 
 static void term_close(struct win *w)
@@ -5726,6 +5805,7 @@ static void term_resized(struct win *w)
 
 	t->cols = max(1, min(TCOLS, (w->w - TSBW) / FW));
 	t->rows = max(1, min(TROWS, w->h / FH));
+	t->drawn_ok = 0;
 	if (t->cx >= t->cols)
 		t->cx = t->cols - 1;
 	if (t->cy >= t->rows)
@@ -5806,6 +5886,8 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 	w->minw = 20 * FW + TSBW;
 	w->minh = 4 * FH;
 	term_resized(w);
+	center_new(w);
+	win_add(w);
 	t->pid = vfork();
 	if (t->pid == 0) {
 		int s;
@@ -5826,8 +5908,6 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 			execl("/bin/sh", "-sh", (char *)0);
 		_exit(127);
 	}
-	center_new(w);
-	win_add(w);
 }
 
 static void new_terminal(void)
@@ -20168,112 +20248,6 @@ static void wp_list(struct win *w)
 	struct wallp *p = w->data;
 	char loc[100];
 
-	if (dicons[pf_vol].state != VS_HFS) {
-		p->listed = 2;
-		strcpy(p->msg, wpt(T_NOFOLD));
-		return;
-	}
-	pf_at(loc);
-	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), (char *)0);
-	loc[strlen(loc) - 1] = 0;	/* (the folder: no colon after) */
-	p->listed = 1;
-	p->n = 0;
-	strcpy(p->msg, wpt(T_LOOK));
-	hfs_ask(wp_listed, 0, "l", loc, NULL);
-}
-#endif
-
-/* Pattern, or Picture: the window's middle drawn again */
-static void wp_mode(struct win *w, int m)
-{
-	struct wallp *p = w->data;
-
-	if (p->mode == m)
-		return;
-	p->mode = m;
-	if (!m)
-		wp_pat_msg(p);
-	else if (!p->listed)
-		wp_list(w);
-	else
-		strcpy(p->msg, p->listed == 1 ? wpt(T_LOOK) :
-		       !p->n ? wpt(T_NOPICS) :
-		       !p->th_ok ? wpt(T_OPEN) : desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
-		       wpt(T_NOW) : wpt(T_USEIT));
-	wp_part(w, 0, 0, w->w, WBTN_Y - 4);
-}
-
-static void wp_scroll(struct win *w, int d)
-{
-	struct wallp *p = w->data;
-	int t = p->top + d;
-
-	if (t > p->n - WLN)
-		t = p->n - WLN;
-	if (t < 0)
-		t = 0;
-	if (t != p->top) {
-		p->top = t;
-		wp_list_part(w);
-	}
-}
-
-static void wp_pics_click(struct win *w, int x, int y)
-{
-	struct wallp *p = w->data;
-	int i;
-
-	if (x < WLX || x >= WLX + WLW || y < WLY + 1 || y >= WLY + WLH - 1)
-		return;
-	if (p->n > WLN && x >= WLX + WLW - WSB) {
-		wp_scroll(w, y < WLY + WLH / 2 ? -1 : 1);
-		return;
-	}
-	i = p->top + (y - WLY - 1) / WLR;
-	if (i < p->n)
-		wp_choose(w, i);
-}
-#endif
-
-/* Set Desktop (save 0), or Save: the pattern or the picture on the
- * desktop -- kept, saved */
-#ifndef WALLPICS
-static void wp_save(struct wallp *p);
-#endif
-
-static void wp_apply(struct wallp *p, int save)
-{
-#ifdef WALLPICS
-	if (p->mode) {
-		u8 *c;
-
-		if (!p->img_ok) {	/* (the whole picture: read first, then this) */
-			if (p->cur < 0 || p->listed != 2) {
-				wp_msg(wpt(T_CHOOSE));
-				return;
-			}
-			if (!p->then) {
-				p->then = save ? 2 : 1;
-				wp_read_all(p);
-			}
-			wp_msg(wpt(T_OPEN));
-			return;
-		}
-		if (!(c = malloc(PIC_BYTES + 32))) {
-			wp_msg(wpt(T_NOMEM));
-			return;
-		}
-		memcpy(c, p->img, PIC_BYTES);
-		set_desk_picture(c, p->names[p->cur]);
-	} else
-		set_desk_pattern(p->pat);
-	if (save) {		/* (with the rest the desktop keeps: ~/.config/nugdesk/desktop or NugPrefs) */
-#ifdef NO_HFS
-		if (dicons[HOME_VOL].state != VS_UNIX) {
-			wp_msg("Home disk is not mounted.");
-			return;
-		}
-		prefs_save();
 		wp_msg("Saved in Home preferences.");
 		return;
 #else
@@ -20304,6 +20278,8 @@ static void wp_apply(struct wallp *p, int save)
 		wp_msg("Desktop pattern applied.");
 	}
 #endif
+}
+
 static int wp_fat_at(int x, int y, int *r, int *c)
 {
 	if (x < WFX + 1 || y < WFY + 1 || x >= WFX + 8 * WC || y >= WFY + 8 * WC)
@@ -27679,18 +27655,25 @@ int main(int argc, char **argv)
 		for (i = 0; n > 0 && i < nwins; i++) {
 			struct win *w = wins[i];
 			struct term *t = w->data;
-			int k, j;
+			int k, j, budget = 4096;
 
 			if (w->ops != &term_ops || !FD_ISSET(t->fd, &rd))
 				continue;
-			k = read(t->fd, buf, sizeof(buf));
-			if (k <= 0 && errno != EAGAIN) {	/* its shell is gone */
-				t->pid = 0;
-				win_close(w);
-				break;
+			while (budget > 0) {
+				k = read(t->fd, buf, sizeof(buf));
+				if (k > 0) {
+					for (j = 0; j < k; j++)
+						term_put(w, buf[j]);
+					budget -= k;
+				} else {
+					if (k == 0 || errno != EAGAIN) {	/* its shell is gone */
+						t->pid = 0;
+						win_close(w);
+						i = nwins;
+					}
+					break;
+				}
 			}
-			for (j = 0; j < k; j++)
-				term_put(w, buf[j]);
 		}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops == &term_ops)

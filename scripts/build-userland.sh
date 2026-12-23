@@ -55,7 +55,15 @@ fi
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
 BB_DIR="$W/busybox$SFX/busybox-$BB_VER"
+BB_REBUILD=
 if [ ! -f "$BB_DIR/busybox_unstripped" ]; then
+  BB_REBUILD=1
+else
+  for f in $FRAGS "$U/busybox-ls.patch" "$U/busybox-mount-nonfs.patch"; do
+    [ "$f" -nt "$BB_DIR/busybox_unstripped" ] && BB_REBUILD=1
+  done
+fi
+if [ -n "$BB_REBUILD" ]; then
   rm -rf "$W/busybox$SFX" && mkdir -p "$W/busybox$SFX" && cd "$W/busybox$SFX"
   tar xf ~/src/busybox-$BB_VER.tar.bz2 && cd "busybox-$BB_VER"
   patch -s -p1 < "$U/busybox-ls.patch"
@@ -65,7 +73,7 @@ if [ ! -f "$BB_DIR/busybox_unstripped" ]; then
     sed -i 's/^CONFIG_EXTRA_CFLAGS=.*/CONFIG_EXTRA_CFLAGS="-msep-data -fno-common -m68020 -msoft-float"/' .config
     sed -i 's/^CONFIG_EXTRA_LDFLAGS="\(.*\)"/CONFIG_EXTRA_LDFLAGS="\1 -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"/' .config
   fi
-  yes "" | make ARCH=m68k CROSS_COMPILE="$CROSS" oldconfig >/dev/null
+  (yes "" || true) | make ARCH=m68k CROSS_COMPILE="$CROSS" oldconfig >/dev/null
   make ARCH=m68k CROSS_COMPILE="$CROSS" -j"$(nproc)" busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
   file busybox_unstripped | grep -q BFLT || { file busybox_unstripped; echo "not bFLT"; exit 1; }
   $FLTHDR -s 10240 busybox_unstripped >/dev/null
@@ -167,18 +175,19 @@ RC
 
 cat > "$R/etc/profile" <<'PRO'
 export HOME=/root
-export PATH=/bin:/sbin:/usr/bin
+[ -z "$PATH" ] && export PATH=/bin:/sbin:/usr/bin
 export PS1='mac68k-linux [ \W ]: '
 export HISTFILE=/root/.hush_history
-if [ -d /apps/.nugcc/bin ]; then
+if [ -z "$NUGCC_DIR" ] && [ -d /apps/.nugcc/bin ]; then
 	export NUGCC_DIR=/apps/.nugcc
 	export PATH="$NUGCC_DIR/bin:$PATH"
 fi
 [ "$PWD" = "/" ] && cd "$HOME"
 [ -r /root/profile ] && . /root/profile
 [ -r /root/.profile ] && . /root/.profile
-if [ -x /bin/nugdesk ] && [ -f /root/.config/nugdesk/autoboot ] &&
-   [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.autoboot ]; then
+if [ ! -e /tmp/.autoboot ] && [ -x /bin/nugdesk ] &&
+   [ -f /root/.config/nugdesk/autoboot ] &&
+   [ /proc/self/fd/0 -ef /dev/tty1 ]; then
 	: > /tmp/.autoboot
 	exec /bin/nugdesk
 fi

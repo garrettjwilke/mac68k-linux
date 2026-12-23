@@ -390,4 +390,13 @@ int nug_mods(void);
 /* 1-bit PNG icon rendering helpers (nugicon.h) */
 #include "nugicon.h"
 
+/* sidebar-organized settings window API (nugsettings.h) */
+#include "nugsettings.h"
+
+/* classic-Mac tab bar widget (nugtabs.h) */
+#include "nugtabs.h"
+
+/* classic-Mac UI controls (nugui.h) */
+#include "nugui.h"
+
 #endif

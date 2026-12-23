@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/time.h>
 #include "nugapp.h"
 #include "nugproto.h"
 
@@ -590,7 +591,33 @@ static int parse(struct nug_event *e)
 			memcpy(nug_desk_pat, in + 20 + field(in, 7), 8);
 		e->type = -1;			/* (not the app's) */
 		break;
-	case NE_DOWN: e->type = NUG_DOWN; ctx_win = e->win; e->clicks = field(in, 2); ptr_b = 1; goto ptr;
+	case NE_DOWN: {
+		static int clk_win, clk_x, clk_y, clk_n;
+		static unsigned long clk_ms;
+		struct timeval tv;
+		unsigned long now;
+		int cx = field(in, 0), cy = field(in, 1), dx, dy;
+
+		gettimeofday(&tv, NULL);
+		now = (unsigned long)tv.tv_sec * 1000UL + (unsigned long)(tv.tv_usec / 1000);
+		dx = cx - clk_x;
+		dy = cy - clk_y;
+		if (dx < 0) dx = -dx;
+		if (dy < 0) dy = -dy;
+		if (e->win == clk_win && (now - clk_ms) <= 500UL && dx <= 5 && dy <= 5)
+			clk_n = clk_n < 3 ? clk_n + 1 : 3;
+		else
+			clk_n = field(in, 2) > 1 ? field(in, 2) : 1;
+		clk_win = e->win;
+		clk_x = cx;
+		clk_y = cy;
+		clk_ms = now;
+		e->type = NUG_DOWN;
+		ctx_win = e->win;
+		e->clicks = clk_n;
+		ptr_b = 1;
+		goto ptr;
+	}
 	case NE_UP: e->type = NUG_UP; ptr_b = 0; goto ptr;
 	case NE_MENU: {
 		struct nm_item *it = nm_find(field(in, 0));

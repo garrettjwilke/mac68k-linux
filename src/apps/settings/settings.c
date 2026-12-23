@@ -18,19 +18,12 @@
 #include <unistd.h>
 #include "nugapp.h"
 
-#define ST_W		440
-#define ST_H		260
-#define ST_SIDE_W	126
-#define ST_ITEM_Y0	12
-#define ST_ITEM_H	20
-#define ST_CX		140
-#define ST_BTN_W	72
-#define ST_BTN_H	20
+#define ST_W		NUG_ST_W
+#define ST_H		NUG_ST_H
+#define ST_SIDE_W	NUG_ST_SIDE_W
+#define ST_CX		NUG_ST_CX
 #define ST_BTN_Y	(ST_H - 34)
-#define ST_OK_X		(ST_W - 14 - ST_BTN_W)
-#define ST_CANCEL_X	(ST_OK_X - 12 - ST_BTN_W)
 #define ST_CW		(ST_W - ST_CX - 12)
-#define ST_MAX_HITS	40
 
 #define ROW1		36
 #define ROW2		62
@@ -112,10 +105,10 @@ static const char *const alert_names[NALERT] = { "Beep", "Chime", "Click", "Boin
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
 struct date { int year, mon, mday, hour, min; };
-struct st_hit { short x0, y0, x1, y1, kind, val; };
 
 static int win, font_h;
-static int page = PG_TIME;
+static struct nug_settings st;
+#define page (st.page)
 static struct date dt;
 static int dt_sel = P_MON, dt_edited = 0;
 static int dt_px[NP], dt_pw[NP];
@@ -133,21 +126,9 @@ static int net_focus = 0;
 static char net_status[64] = "Not connected.";
 static char msg[64] = "";
 
-static struct st_hit hits[ST_MAX_HITS];
-static int nhits;
-
-static const char *page_name(int i)
-{
-	switch (i) {
-	case PG_TIME: return "Date & Time";
-	case PG_SOUND: return "Sound";
-	case PG_SAVER: return "Screensaver";
-	case PG_MOUSE: return "Mouse";
-	case PG_DOCK: return "Dock";
-	case PG_NET: return "Network";
-	default: return "Desktop";
-	}
-}
+static const char *const page_names[NPG] = {
+	"Date & Time", "Sound", "Screensaver", "Mouse", "Dock", "Network", "Desktop"
+};
 
 static const char *saver_name(int i)
 {
@@ -234,15 +215,7 @@ static void draw_rect(int x, int y, int w, int h)
 
 static void record_hit(int x0, int y0, int x1, int y1, int kind, int val)
 {
-	if (nhits >= ST_MAX_HITS)
-		return;
-	hits[nhits].x0 = (short)x0;
-	hits[nhits].y0 = (short)y0;
-	hits[nhits].x1 = (short)x1;
-	hits[nhits].y1 = (short)y1;
-	hits[nhits].kind = (short)kind;
-	hits[nhits].val = (short)val;
-	nhits++;
+	nug_st_hit_add(&st, x0, y0, x1, y1, kind, val);
 }
 
 static char *put_num(char *d, long v, int pad2)
@@ -575,57 +548,26 @@ static void save_prefs(void)
 	nug_sysctl(NUG_SYSCTL_VOLUME, vol_pick);
 }
 
-/* ---- Widget helpers matching nugdesk.c ---- */
+/* ---- Widget helpers via shared SDK nugsettings ---- */
 
 static void draw_heading(int lx, int ly, const char *lab)
 {
-	draw_txt(ST_CX + lx, ly, lab, NUG_TEXT_BLACK);
+	nug_st_heading(&st, lx, ly, lab);
 }
 
 static void draw_radio(int lx, int ly, int on, const char *lab, int kind, int val)
 {
-	int x = ST_CX + lx, tw = str_w(lab);
-	draw_rect(x, ly + 1, 12, 12);
-	if (on)
-		nug_fill(win, x + 3, ly + 4, x + 9, ly + 10, NUG_BLACK);
-	draw_txt(x + 20, ly + 1, lab, NUG_TEXT_BLACK);
-	record_hit(x - 4, ly, x + 20 + tw + 4, ly + row_h(), kind, val);
+	nug_st_radio(&st, lx, ly, on, lab, kind, val);
 }
 
 static void draw_checkbox(int lx, int ly, int on, const char *lab, int kind, int val)
 {
-	int x = ST_CX + lx, tw = str_w(lab), k;
-	draw_rect(x, ly + 1, 12, 12);
-	if (on) {
-		for (k = 0; k < 9; k++) {
-			nug_fill(win, x + 1 + k, ly + 2 + k, x + 2 + k, ly + 3 + k, NUG_BLACK);
-			nug_fill(win, x + 9 - k, ly + 2 + k, x + 10 - k, ly + 3 + k, NUG_BLACK);
-		}
-	}
-	draw_txt(x + 20, ly + 1, lab, NUG_TEXT_BLACK);
-	record_hit(x - 4, ly, x + 20 + tw + 4, ly + row_h(), kind, val);
+	nug_st_checkbox(&st, lx, ly, on, lab, kind, val);
 }
 
 static void draw_action(int lx, int ly, const char *lab, int act)
 {
-	int x = ST_CX + lx, tw = str_w(lab);
-	nug_fill(win, x, ly, x + ACT_W, ly + ACT_H, NUG_WHITE);
-	draw_rect(x, ly, ACT_W, ACT_H);
-	draw_txt(x + (ACT_W - tw) / 2, ly + (ACT_H - font_h) / 2, lab, NUG_TEXT_BLACK);
-	record_hit(x, ly, x + ACT_W, ly + ACT_H, SH_ACT, act);
-}
-
-static void draw_bottom_btn(int which)
-{
-	int x = which ? ST_OK_X : ST_CANCEL_X, y = ST_BTN_Y;
-	const char *lab = which ? "OK" : "Cancel";
-	int tw = str_w(lab);
-
-	nug_fill(win, x - 2, y - 2, x + ST_BTN_W + 2, y + ST_BTN_H + 2, NUG_WHITE);
-	draw_rect(x, y, ST_BTN_W, ST_BTN_H);
-	if (which)
-		draw_rect(x - 1, y - 1, ST_BTN_W + 2, ST_BTN_H + 2);
-	draw_txt(x + (ST_BTN_W - tw) / 2, y + (ST_BTN_H - font_h) / 2, lab, NUG_TEXT_BLACK);
+	nug_st_button(&st, lx, ly, ACT_W, ACT_H, lab, SH_ACT, act);
 }
 
 static void part_str(int p, char *o)
@@ -953,28 +895,7 @@ static void draw_desk_page(void)
 
 static void draw(void)
 {
-	int i;
-	const char *name = page_name(page);
-
-	nhits = 0;
-	nug_fill(win, 0, 0, ST_W, ST_H, NUG_WHITE);
-	/* Left sidebar list */
-	for (i = 0; i < NPG; i++) {
-		int y = ST_ITEM_Y0 + i * ST_ITEM_H;
-		if (i == page) {
-			nug_fill(win, 4, y, ST_SIDE_W - 4, y + ST_ITEM_H - 2, NUG_BLACK);
-			draw_txt(12, y + 3, page_name(i), NUG_TEXT_WHITE);
-		} else {
-			draw_txt(12, y + 3, page_name(i), NUG_TEXT_BLACK);
-		}
-		record_hit(0, y, ST_SIDE_W, y + ST_ITEM_H, SH_PAGE, i);
-	}
-	nug_fill(win, ST_SIDE_W, 0, ST_SIDE_W + 1, ST_H, NUG_BLACK);
-
-	/* Page title (bold) + rule */
-	draw_txt(ST_CX, 8, name, NUG_TEXT_BLACK);
-	draw_txt(ST_CX + 1, 8, name, NUG_TEXT_BLACK);
-	nug_fill(win, ST_CX, 24, ST_W - 12, 25, NUG_BLACK);
+	nug_st_begin(&st);
 
 	switch (page) {
 	case PG_TIME:  draw_time_page(); break;
@@ -986,9 +907,7 @@ static void draw(void)
 	default:       draw_desk_page(); break;
 	}
 
-	draw_bottom_btn(0);
-	draw_bottom_btn(1);
-	nug_show();
+	nug_st_end(&st);
 }
 
 static int handle_click(int x, int y)
@@ -1024,76 +943,72 @@ static int handle_click(int x, int y)
 		return 0;
 	}
 
-	/* Cancel / OK buttons */
-	if (y >= ST_BTN_Y && y < ST_BTN_Y + ST_BTN_H) {
-		if (x >= ST_CANCEL_X && x < ST_CANCEL_X + ST_BTN_W)
+	/* Shared sidebar, Cancel / OK, and recorded hit targets */
+	{
+		int hk = 0, hv = 0;
+		int r = nug_st_click(&st, x, y, &hk, &hv);
+
+		if (r == NUG_ST_CANCEL)
 			return 1;
-		if (x >= ST_OK_X && x < ST_OK_X + ST_BTN_W) {
+		if (r == NUG_ST_OK) {
 			save_prefs();
 			return 1;
 		}
-	}
-
-	/* Recorded hit targets (sidebar, radios, checkboxes, spin buttons, actions) */
-	for (i = 0; i < nhits; i++) {
-		struct st_hit *h = &hits[i];
-		if (x < h->x0 || x >= h->x1 || y < h->y0 || y >= h->y1)
-			continue;
-		switch (h->kind) {
-		case SH_PAGE:
-			if (page != h->val) {
-				page = h->val;
-				zopen = 0;
-				msg[0] = 0;
-				draw();
-			}
+		if (r == NUG_ST_PAGE) {
+			zopen = 0;
+			msg[0] = 0;
+			draw();
 			return 0;
-		case SH_MSPEED:   mouse_pick = h->val; draw(); return 0;
-		case SH_AUTOBOOT: autoboot_pick = !autoboot_pick; draw(); return 0;
-		case SH_DOCKAUTO: dock_auto_pick = !dock_auto_pick; draw(); return 0;
-		case SH_DOCKPEEK: dock_peek_pick = !dock_peek_pick; draw(); return 0;
-		case SH_DBL:      dbl_pick = h->val; draw(); return 0;
-		case SH_DOCKMOD:  dock_mod_pick = h->val; draw(); return 0;
-		case SH_NETTYPE:  net_type_pick = h->val; draw(); return 0;
-		case SH_NETSPD:   net_speed_pick = h->val; draw(); return 0;
-		case SH_NETAUTO:  net_auto_pick = !net_auto_pick; draw(); return 0;
-		case SH_SPUP:     spin_step(h->val, 1); draw(); return 0;
-		case SH_SPDN:     spin_step(h->val, -1); draw(); return 0;
-		case SH_ACT:
-			if (h->val == H_SET) {
-				set_local(secs_of(&dt));
-				dt_edited = 0;
-				strcpy(msg, "Clock set.");
-				draw();
-			} else if (h->val == H_WALL) {
-				nug_launch("Wallpaper");
-			} else if (h->val == H_NET) {
-				nug_launch("Network");
-			} else if (h->val == H_NET_CONN) {
-				save_net_prefs();
-				if (net_type_pick == NW_ETH)
-					run_net_cmd("/bin/eth-up", net_fld[NW_ETH][NWF_ADDR],
-						    net_fld[NW_ETH][NWF_ROUTER], net_fld[NW_ETH][NWF_DNS]);
-				else
-					run_net_cmd("/bin/net-up", net_fld[NW_SLIP][NWF_ADDR],
-						    net_fld[NW_SLIP][NWF_ROUTER], net_fld[NW_SLIP][NWF_DNS]);
-				check_net_live();
-				nug_reload(NUG_RELOAD_NET);
-				draw();
-			} else if (h->val == H_NET_DISC) {
-				run_net_cmd("/sbin/ifconfig", "eth0", "down", NULL);
-				run_net_cmd("/sbin/ifconfig", "sl0", "down", NULL);
-				check_net_live();
-				nug_reload(NUG_RELOAD_NET);
-				draw();
-			} else if (h->val == H_PREVIEW) {
-				nug_sysctl(NUG_SYSCTL_PREVIEW_SAVER, saver_kind_pick);
-			} else if (h->val == H_NLRESET) {
-				nug_sysctl(NUG_SYSCTL_RESET_NUGLAUNCH, 0);
-				strcpy(msg, "NugLaunch history cleared.");
-				draw();
+		}
+		if (r == NUG_ST_HIT) {
+			switch (hk) {
+			case SH_MSPEED:   mouse_pick = hv; draw(); return 0;
+			case SH_AUTOBOOT: autoboot_pick = !autoboot_pick; draw(); return 0;
+			case SH_DOCKAUTO: dock_auto_pick = !dock_auto_pick; draw(); return 0;
+			case SH_DOCKPEEK: dock_peek_pick = !dock_peek_pick; draw(); return 0;
+			case SH_DBL:      dbl_pick = hv; draw(); return 0;
+			case SH_DOCKMOD:  dock_mod_pick = hv; draw(); return 0;
+			case SH_NETTYPE:  net_type_pick = hv; draw(); return 0;
+			case SH_NETSPD:   net_speed_pick = hv; draw(); return 0;
+			case SH_NETAUTO:  net_auto_pick = !net_auto_pick; draw(); return 0;
+			case SH_SPUP:     spin_step(hv, 1); draw(); return 0;
+			case SH_SPDN:     spin_step(hv, -1); draw(); return 0;
+			case SH_ACT:
+				if (hv == H_SET) {
+					set_local(secs_of(&dt));
+					dt_edited = 0;
+					strcpy(msg, "Clock set.");
+					draw();
+				} else if (hv == H_WALL) {
+					nug_launch("Wallpaper");
+				} else if (hv == H_NET) {
+					nug_launch("Network");
+				} else if (hv == H_NET_CONN) {
+					save_net_prefs();
+					if (net_type_pick == NW_ETH)
+						run_net_cmd("/bin/eth-up", net_fld[NW_ETH][NWF_ADDR],
+							    net_fld[NW_ETH][NWF_ROUTER], net_fld[NW_ETH][NWF_DNS]);
+					else
+						run_net_cmd("/bin/net-up", net_fld[NW_SLIP][NWF_ADDR],
+							    net_fld[NW_SLIP][NWF_ROUTER], net_fld[NW_SLIP][NWF_DNS]);
+					check_net_live();
+					nug_reload(NUG_RELOAD_NET);
+					draw();
+				} else if (hv == H_NET_DISC) {
+					run_net_cmd("/sbin/ifconfig", "eth0", "down", NULL);
+					run_net_cmd("/sbin/ifconfig", "sl0", "down", NULL);
+					check_net_live();
+					nug_reload(NUG_RELOAD_NET);
+					draw();
+				} else if (hv == H_PREVIEW) {
+					nug_sysctl(NUG_SYSCTL_PREVIEW_SAVER, saver_kind_pick);
+				} else if (hv == H_NLRESET) {
+					nug_sysctl(NUG_SYSCTL_RESET_NUGLAUNCH, 0);
+					strcpy(msg, "NugLaunch history cleared.");
+					draw();
+				}
+				return 0;
 			}
-			return 0;
 		}
 	}
 
@@ -1200,6 +1115,7 @@ int main(void)
 	win = nug_window(ST_W, ST_H, NUG_REDRAWS, "Settings");
 	if (win < 0)
 		return 1;
+	nug_st_init(&st, win, ST_W, ST_H, page_names, NPG);
 	draw();
 
 	for (;;) {

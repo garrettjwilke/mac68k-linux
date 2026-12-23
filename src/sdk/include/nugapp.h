@@ -383,4 +383,10 @@ int nug_mods(void);
  * a double click for a word, Cut, Copy, Paste) */
 #include "nugfield.h"
 
+/* collapsible, resizable sidebar widget (nugsidebar.h) */
+#include "nugsidebar.h"
+
+/* 1-bit PNG icon rendering helpers (nugicon.h) */
+#include "nugicon.h"
+
 #endif

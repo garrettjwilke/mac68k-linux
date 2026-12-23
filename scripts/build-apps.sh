@@ -76,7 +76,19 @@ build_one_arch() {
     src_paths+=("$app_dir/$s")
   done
 
-  ARCH="$arch" FPU="$APP_FPU" STACK="$APP_STACK" CFLAGS="-I$app_dir $APP_CFLAGS" \
+  # Auto-generate app_icons.h from <app>/icons/*.png if present
+  local icon_inc=""
+  if [ -d "$app_dir/icons" ] && ls "$app_dir/icons/"*.png >/dev/null 2>&1; then
+    local app_slug="$(basename "$app_dir")"
+    local gen_dir="$REPO/build/sdk/app_icons/$app_slug"
+    local gen_hdr="$gen_dir/app_icons.h"
+    if [ -n "$force" ] || is_newer_in "$gen_hdr" "$app_dir/icons" "$REPO/src/sdk/tools/nugicons.py"; then
+      python3 -I "$REPO/src/sdk/tools/nugicons.py" "$app_dir/icons" "$gen_hdr" NUG_APP_ICONS_H
+    fi
+    icon_inc="-I$gen_dir"
+  fi
+
+  ARCH="$arch" FPU="$APP_FPU" STACK="$APP_STACK" CFLAGS="-I$app_dir $icon_inc $APP_CFLAGS" \
     "$REPO/scripts/build-app.sh" "$out" "${src_paths[@]}"
 }
 

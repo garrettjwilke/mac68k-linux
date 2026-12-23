@@ -985,6 +985,38 @@ static const u8 *rom_font(void)
 	return NULL;
 }
 
+/* CURS 4 (classic Mac wristwatch) in the ROM: 32 B ink, 32 B mask, 2 B hy, 2 B hx */
+static const u8 *rom_curs(int id)
+{
+	const u8 *r = ROM_BASE, *map, *tl, *e;
+	unsigned long m = rd32(r + 0x1a);
+	int nt, i, j;
+
+	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
+		return NULL;
+	map = r + m + 4;
+	tl = map + rd16(map + 24);
+	if (tl < r || tl + 2 > r + ROM_SIZE)
+		return NULL;
+	nt = rd16(tl) + 1;
+	for (i = 0; i < nt && i < 64; i++) {
+		const u8 *t = tl + 2 + 8 * i;
+
+		if (t + 8 > r + ROM_SIZE || memcmp(t, "CURS", 4))
+			continue;
+		for (j = 0; j <= (int)rd16(t + 4); j++) {
+			unsigned long d;
+
+			e = tl + rd16(t + 6) + 12 * j;
+			if (e + 8 > r + ROM_SIZE || (short)rd16(e) != id)
+				continue;
+			d = rd32(e + 4) & 0xffffff;
+			return d + 68 <= ROM_SIZE ? r + d : NULL;
+		}
+	}
+	return NULL;
+}
+
 static int sysfont_chicago(void)
 {
 	const u8 *f = rom_font(), *bits, *loc, *ow;
@@ -1558,16 +1590,44 @@ static const u16 lr_mask[16] = {
 	0x0000, 0x07c0, 0x07c0, 0x07c0, 0x3ff8, 0x7ffc, 0xfffe, 0xfffe,
 	0xfffe, 0xfffe, 0x7ffc, 0x3ff8, 0x07c0, 0x07c0, 0x07c0, 0x0000,
 };
-static const struct pshape {
+/* Classic Mac wristwatch (CURS 4): loaded from Mac ROM at startup when present */
+static u16 watch_ink[16] = {
+	0x0fc0, 0x0fc0, 0x0fc0, 0x0fc0, 0x1020, 0x2090, 0x2090, 0x2098,
+	0x2718, 0x2010, 0x2010, 0x1020, 0x0fc0, 0x0fc0, 0x0fc0, 0x0fc0,
+};
+static u16 watch_mask[16] = {
+	0x0fc0, 0x0fc0, 0x0fc0, 0x0fc0, 0x1fe0, 0x3ff0, 0x3ff0, 0x3ff8,
+	0x3ff8, 0x3ff0, 0x3ff0, 0x1fe0, 0x0fc0, 0x0fc0, 0x0fc0, 0x0fc0,
+};
+static struct pshape {
 	const u16 *ink, *mask;
 	int hx, hy;
-} pshapes[4] = {
+} pshapes[5] = {
 	{ arrow_ink, arrow_mask, HOTX, HOTY },
 	{ hand_ink, hand_mask, 4, 0 },
 	{ ibeam_ink, ibeam_ink, 7, 8 },
 	{ lr_ink, lr_mask, 7, 7 },
+	{ watch_ink, watch_mask, 8, 8 },
 };
 static const struct pshape *pshape = &pshapes[0];
+static long long launch_busy_until;	/* watch cursor while an app is launching */
+
+#ifdef MACPLUS
+static void rom_watch_load(void)
+{
+	const u8 *d = rom_curs(4);
+	int r;
+
+	if (!d)
+		return;
+	for (r = 0; r < 16; r++) {
+		watch_ink[r] = (u16)rd16(d + 2 * r);
+		watch_mask[r] = (u16)rd16(d + 32 + 2 * r);
+	}
+	pshapes[4].hy = (short)rd16(d + 64);
+	pshapes[4].hx = (short)rd16(d + 66);
+}
+#endif
 
 static int mx = SW / 2, my = SH / 2;
 
@@ -20289,6 +20349,8 @@ static void wp_set_bit(struct win *w, int r, int c, int v)
 	wp_pat_msg(p);
 	wp_part(w, WFX + c * WC, WFY + r * WC, WFX + (c + 1) * WC + 1, WFY + (r + 1) * WC + 1);
 	wp_part(w, WPVX, WPVY, WPVX + WPVW, WPVY + WPVH);
+}
+
 static void wp_click(struct win *w, int x, int y, int dbl)
 {
 	struct wallp *p = w->data;
@@ -21346,6 +21408,7 @@ struct awin {
 	short *hot;			/* (NP_HOT: x0 y0 x1 y1 shape, each; the
 					 * window's terms) */
 	int nhot;
+	int busy;			/* (NP_BUSY: NPB_SHOW / NPB_BLOCK / NPB_GLOBAL) */
 	short rcx, rcy;			/* (the last right-click, window's terms) */
 };
 
@@ -21553,6 +21616,7 @@ static void aw_resized(struct win *w)
 }
 
 static void lease_off(struct win *w);
+static void ptr_pick(void);
 
 static void aw_close(struct win *w)
 {
@@ -21565,12 +21629,14 @@ static void aw_close(struct win *w)
 	if (a->c && a->c->clip_win == a->id)
 		a->c->clip_win = 0;
 	a->ndirty = 0;
+	a->busy = 0;
 	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
 	if (a->nhot && r_in(w_content(w), mx, my))
 		ptr_shape(0);		/* (the arrow: picked again as it moves) */
 	free(a->hot);
 	free(a->pic);
 	free(a);
+	ptr_pick();
 }
 
 /* a line of the disk helper's answer, to the app that asked (NP_DISK) */
@@ -21604,6 +21670,8 @@ static void aw_click(struct win *w, int x, int y, int dbl)
 	struct awin *a = w->data;
 	short f[3] = { x, y, dbl ? 2 : 1 };
 
+	if (a->busy & NPB_BLOCK)
+		return;
 	a->down = 1;
 	a->lx = a->rcx = x;
 	a->ly = a->rcy = y;
@@ -21706,6 +21774,8 @@ static void aw_context(struct win *w, int x, int y)
 	struct awin *a = w->data;
 	short f[2] = { x, y };
 
+	if (a->busy & NPB_BLOCK)
+		return;
 	a->rcx = x;
 	a->rcy = y;
 	if (a->c)
@@ -21728,6 +21798,23 @@ static void ptr_pick(void)
 {
 	int i, j, k = 0;
 
+	if (launch_busy_until) {
+		if (now_ms() < launch_busy_until) {
+			ptr_shape(4);
+			return;
+		}
+		launch_busy_until = 0;
+	}
+	for (i = 0; i < nwins; i++) {
+		if (wins[i]->ops == &aw_ops) {
+			struct awin *a = wins[i]->data;
+
+			if (a && (a->busy & NPB_GLOBAL)) {
+				ptr_shape(4);
+				return;
+			}
+		}
+	}
 	if (dock_edit) {
 		ptr_shape(0);
 		return;
@@ -21745,11 +21832,15 @@ static void ptr_pick(void)
 			struct awin *a = w->data;
 			int x = mx - w->x, y = my - w->y;
 
+			if (a->busy & (NPB_SHOW | NPB_BLOCK)) {
+				k = 4;
+				break;
+			}
 			for (j = 0; j < a->nhot; j++) {
 				const short *h = a->hot + 5 * j;
 
 				if (x >= h[0] && y >= h[1] && x < h[2] && y < h[3]) {
-					k = h[4] >= 0 && h[4] <= 2 ? h[4] : 0;
+					k = (h[4] >= 0 && h[4] <= 2) || h[4] == 4 ? h[4] : 0;
 					break;
 				}
 			}
@@ -22784,6 +22875,10 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 		c->clip_win = 0;
 	w->data = a;
 	c->opened = 1;
+	if (launch_busy_until) {
+		launch_busy_until = 0;
+		ptr_pick();
+	}
 	if (app_icon(c->name) >= 0)	/* (its own, minimized) */
 		w->icon = app_icon(c->name);
 	w->flags = WF_KEYS | (fl & NPF_GROW ? (fl & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0) |
@@ -23187,6 +23282,9 @@ static void app_gone(struct appc *c)
 	c->clip_win = 0;
 	c->was = c->pid;		/* (how it ended: app_reaped, when it's reaped) */
 	c->pid = 0;
+	if (launch_busy_until)
+		launch_busy_until = 0;
+	ptr_pick();
 #ifdef MACPLUS
 	if (kc)				/* (its hold on the kernel's pointer, if it went
 					 * holding it: the pointer frozen else) */
@@ -23795,6 +23893,19 @@ again:
 			}
 			break;
 		}
+		case NP_BUSY: {
+			int fl = len >= 6 ? fld(m, 0) : 0;
+
+			if (w && w->ops == &aw_ops) {
+				struct awin *a = w->data;
+
+				a->busy = fl;
+				if (fl & NPB_BLOCK)
+					a->down = 0;
+				ptr_pick();
+			}
+			break;
+		}
 #ifdef APPMENUS
 		case NP_MENUS: {	/* its menus, all of them (the bar's, in front) */
 			int l = len - 4;
@@ -24251,6 +24362,8 @@ static int app_launch(const char *path, const char *run)
 	fcntl(to[1], F_SETFD, FD_CLOEXEC);
 	fcntl(from[0], F_SETFD, FD_CLOEXEC);
 	fcntl(from[1], F_SETFD, FD_CLOEXEC);
+	launch_busy_until = now_ms() + 4000;
+	ptr_pick();
 	c->pid = vfork();
 	if (c->pid == 0) {
 		int nul = open("/dev/null", O_RDWR);
@@ -24280,6 +24393,8 @@ static int app_launch(const char *path, const char *run)
 		close(to[1]);
 		close(from[0]);
 		c->pid = 0;
+		launch_busy_until = 0;
+		ptr_pick();
 		return -1;
 	}
 	c->out = to[1];
@@ -27249,6 +27364,9 @@ int main(int argc, char **argv)
 	if (!sysfont_chicago())
 #endif
 		sysfont_6x11();
+#ifdef MACPLUS
+	rom_watch_load();
+#endif
 	layout_bar();
 	mice = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
 	if (sc)
@@ -27584,6 +27702,10 @@ int main(int argc, char **argv)
 		}
 		saver_tick();
 		dock_tick();
+		if (launch_busy_until && now_ms() >= launch_busy_until) {
+			launch_busy_until = 0;
+			ptr_pick();
+		}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick)
 				wins[i]->ops->tick(wins[i]);

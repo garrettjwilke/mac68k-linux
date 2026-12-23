@@ -2656,6 +2656,14 @@ void nug_modal(int win, int on, int dither)
 	nug_show();
 }
 
+void nug_busy(int win, int flags)
+{
+	short f[1] = { (short)flags };
+
+	msg(NP_BUSY, win, f, 1, NULL, 0);
+	nug_show();
+}
+
 unsigned char nug_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 
 void nug_desk_pattern(const unsigned char pat[8], int save)

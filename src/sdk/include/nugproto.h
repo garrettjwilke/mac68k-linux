@@ -88,7 +88,15 @@ enum {
 	NP_RELOAD,	/* flags (NPR_*): ask nugdesk to reload prefs/wallpaper/apps/net */
 	NP_SYSCTL,	/* key, val (NPS_*): live desktop control (volume, saver preview, etc.) */
 	NP_MODAL,	/* on (0/1), dither (0/1): modal lock on this window (+ dither backdrop) */
+	NP_BUSY,	/* flags (NPB_*): show watch cursor over this window (and optionally
+			 * block clicks/drags/context inside it, or show globally) */
 };
+
+/* NP_BUSY flags */
+#define NPB_NONE	0
+#define NPB_SHOW	1	/* watch cursor over window (clicks still delivered) */
+#define NPB_BLOCK	2	/* watch cursor over window + drop content clicks/drags/context */
+#define NPB_GLOBAL	4	/* watch cursor across the whole screen */
 
 /* NP_RELOAD flags */
 #define NPR_PREFS	1

@@ -177,6 +177,18 @@ void nug_sysctl(int key, int val);
  * released if win is closed or the app exits. */
 void nug_modal(int win, int on, int dither);
 
+/* Signal that win is busy loading/working: shows the classic Mac wristwatch
+ * cursor over win (or globally with NUG_BUSY_GLOBAL), and with NUG_BUSY_BLOCK
+ * drops mouse clicks/drags/context menus inside win's content so misclicks
+ * during slow loads can't trigger unintended actions. Moving the pointer
+ * outside win still restores the arrow so other apps remain usable.
+ * Flushes immediately; automatically cleared if win closes or the app exits. */
+#define NUG_BUSY_NONE	0
+#define NUG_BUSY_SHOW	1
+#define NUG_BUSY_BLOCK	2
+#define NUG_BUSY_GLOBAL	4
+void nug_busy(int win, int flags);
+
 /*
  * Draw only inside x0, y0 to x1, y1 of win until nug_clip_off(): fills,
  * frames, text, bitmaps and scrolls are clipped to the box, both here and
@@ -209,6 +221,7 @@ void nug_desk_pattern(const unsigned char pat[8], int save);
 #define NUG_PTR_ARROW	0
 #define NUG_PTR_HAND	1
 #define NUG_PTR_IBEAM	2
+#define NUG_PTR_WATCH	4
 void nug_pointer_areas(int win, const short *a, int n);
 
 /* a request for the desktop's disk helper (the Lisa's ProFile: pfs -s's,

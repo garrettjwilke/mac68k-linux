@@ -7,6 +7,8 @@ set -euo pipefail
 REPO="${REPO:-/repo}"
 ARCH="${1:-68000}"
 DEBUG="${DEBUG:-}"
+CONSOLE="${CONSOLE:-}"
+[ -n "$DEBUG" ] && CONSOLE=1
 NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}"
 BB_VER=1.36.1
 CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
@@ -38,7 +40,7 @@ fi
 
 ROMFS="$REPO/build/boot/romfs-$ARCH.bin"
 STAMP="$REPO/build/boot/.romfs-$ARCH.flags"
-WANT_FLAGS="DEBUG=$DEBUG NUGDESK_CFLAGS=$NUGDESK_CFLAGS"
+WANT_FLAGS="DEBUG=$DEBUG CONSOLE=$CONSOLE NUGDESK_CFLAGS=$NUGDESK_CFLAGS"
 if [ -z "${FORCE_USERLAND:-}" ] && [ -f "$ROMFS" ] && [ -f "$STAMP" ] &&
    [ "$(cat "$STAMP")" = "$WANT_FLAGS" ] &&
    [ ! "$REPO/scripts/build-userland.sh" -nt "$ROMFS" ] &&
@@ -99,7 +101,9 @@ done < busybox.links
 COMMON_CC="--sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"
 
 rm -f "$R/sbin/init" "$R/linuxrc"
-${CROSS}gcc $COMMON_CC -DNET_MOUNTS -DHD_MOUNTS -o "$R/sbin/init" "$U/nuginit.c"
+INIT_DEFS="-DNET_MOUNTS -DHD_MOUNTS"
+[ -z "$CONSOLE" ] && INIT_DEFS="$INIT_DEFS -DNUGDESK_ONLY"
+${CROSS}gcc $COMMON_CC $INIT_DEFS -o "$R/sbin/init" "$U/nuginit.c"
 rm -f "$R/sbin/init.gdb" && $FLTHDR -s 2048 "$R/sbin/init" >/dev/null
 
 ${CROSS}gcc $COMMON_CC -o "$R/bin/fetch" "$U/fetch.c"

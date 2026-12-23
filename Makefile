@@ -20,6 +20,8 @@ DOCKER_IMG ?= macplus-build
 ARCH       ?= all
 DEBUG      ?=
 PROF       ?=
+FLOPPY     ?=
+CONSOLE    ?=
 NUGDESK_CFLAGS ?=
 
 PY := $(shell \
@@ -34,6 +36,8 @@ DOCKER_RUN := docker run --rm \
   -e REPO=/repo \
   -e DEBUG=$(DEBUG) \
   -e PROF=$(PROF) \
+  -e FLOPPY=$(FLOPPY) \
+  -e CONSOLE=$(CONSOLE) \
   -e NUGDESK_CFLAGS="$(NUGDESK_CFLAGS)" \
   $(DOCKER_IMG)
 
@@ -56,8 +60,14 @@ help:
 	@echo "  make unified          Build unified 68000+68020 HD00_nugget_linux.hda + HD20_apps.hda"
 	@echo "  make 68000            Build 68000-only HD00 + HD20_apps"
 	@echo "  make 68020            Build 68020/Radius-only HD00 + HD20_apps"
-	@echo "  make debug            Build unified debug image (printk + SCC serial console)"
+	@echo "  make debug            Build unified debug image (printk + SCC serial + text console)"
 	@echo "  make all              Alias for 'make unified'"
+	@echo ""
+	@echo "Optional kernel/boot build flags (off by default for lean nugdesk-only Mac SE):"
+	@echo "  FLOPPY=1              Include IWM 800K floppy driver (/dev/fd0, /dev/fd1)"
+	@echo "  CONSOLE=1             Include framebuffer text console (tty0/fbcon) + shell fallback"
+	@echo "  DEBUG=1               Enable printk + SCC serial console (implies CONSOLE=1)"
+	@echo "  Example: make unified FLOPPY=1 CONSOLE=1"
 	@echo ""
 	@echo "Component builds (controlled by build.config.json):"
 	@echo "  make sdk              Build shared SDK headers + libnug.a"
@@ -184,7 +194,7 @@ unified: check-config wallpapers
 	DEBUG=$(DEBUG) PY="$(PY)" ./scripts/build-images.sh 68020
 
 debug:
-	@$(MAKE) unified DEBUG=1
+	@$(MAKE) unified DEBUG=1 CONSOLE=1
 
 images: check-config
 	DEBUG=$(DEBUG) PY="$(PY)" ./scripts/build-images.sh $(if $(filter 68000 68020,$(ARCH)),$(ARCH),unified)

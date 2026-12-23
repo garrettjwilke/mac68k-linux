@@ -53,7 +53,11 @@ static struct {
 	pid_t pid;
 	int absent;		/* no such terminal or program here */
 } kept[] = {
+#ifdef NUGDESK_ONLY
+	{ "/dev/tty1", "/bin/nugdesk", { "/bin/nugdesk", 0 } },
+#else
 	{ "/dev/tty1", "/bin/sh", { "-sh", 0 } },
+#endif
 	{ "/dev/ttyS0", "/bin/askfirst", { "askfirst", 0 } },
 };
 #define NKEPT	(sizeof(kept) / sizeof(kept[0]))
@@ -249,6 +253,17 @@ int main(void)
 			close(fd);
 	}
 
+#ifdef NUGDESK_ONLY
+	/* Headless/nugdesk-only build: always launch NugDesk directly on tty1. */
+	if (!kept[0].absent) {
+		touch("/tmp/.autoboot");
+		kept[0].pid = start("/bin/nugdesk", desk_argv, desk_env, kept[0].tty, "/root");
+		if (kept[0].pid > 0)
+			autoboot = 1;
+		else
+			kept[0].pid = 0;
+	}
+#else
 	/* Autoboot straight into NugDesk without spawning /bin/sh for /etc/rc or /etc/profile. */
 	if (!kept[0].absent &&
 	    access("/root/.config/nugdesk/autoboot", F_OK) == 0 &&
@@ -260,6 +275,7 @@ int main(void)
 		else
 			kept[0].pid = 0;
 	}
+#endif
 
 	if (!autoboot) {
 		pid = start("/bin/sh", rc, 0, 0, 0);
@@ -272,7 +288,12 @@ int main(void)
 		for (i = 0; i < NKEPT && !stop; i++) {
 			if (kept[i].absent || kept[i].pid)
 				continue;
-			kept[i].pid = start(kept[i].path, kept[i].argv, 0, kept[i].tty, 0);
+#ifdef NUGDESK_ONLY
+			if (i == 0)
+				kept[i].pid = start(kept[i].path, kept[i].argv, desk_env, kept[i].tty, "/root");
+			else
+#endif
+				kept[i].pid = start(kept[i].path, kept[i].argv, 0, kept[i].tty, 0);
 			if (kept[i].pid < 0)
 				kept[i].pid = 0;
 		}

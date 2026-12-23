@@ -8,6 +8,9 @@ REPO="${REPO:-/repo}"
 ARCH="${1:-68000}"
 DEBUG="${DEBUG:-}"
 PROF="${PROF:-}"
+FLOPPY="${FLOPPY:-}"
+CONSOLE="${CONSOLE:-}"
+[ -n "$DEBUG" ] && CONSOLE=1
 FORCE_KERNEL="${FORCE_KERNEL:-}"
 CROSS="${CROSS:-m68k-macplus-uclinux-uclibc-}"
 
@@ -49,19 +52,39 @@ if ! grep -q "^CONFIG_KERNELBASE=0x1000$" "$O/.config"; then
 fi
 
 # Lean default (strip PRINTK + SCC serial to save ~130 KB RAM); DEBUG=1 re-enables both.
+# CONSOLE=1 re-enables framebuffer text console (fbcon + font, ~35 KB); default is nugdesk-only.
+# FLOPPY=1 re-enables IWM 800K floppy driver (~12-15 KB); default uses lean SCSI hdroot.
 want=$([ -n "$DEBUG" ] && echo y || echo n)
+want_con=$([ -n "$CONSOLE" ] && echo y || echo n)
+want_flp=$([ -n "$FLOPPY" ] && echo y || echo n)
 have_p=$(grep -q "^CONFIG_PRINTK=y" "$O/.config" && echo y || echo n)
 have_s=$(grep -q "^CONFIG_SERIAL_MACPLUS_SCC=y" "$O/.config" && echo y || echo n)
+have_con=$(grep -q "^CONFIG_FRAMEBUFFER_CONSOLE=y" "$O/.config" && echo y || echo n)
+have_flp=$(grep -q "^CONFIG_MACPLUS_FLOPPY=y" "$O/.config" && echo y || echo n)
+
 if [ "$want" = y ]; then
   want_cmd="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
-else
+elif [ "$want_con" = y ]; then
   want_cmd="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
+else
+  want_cmd="root=mtd0 rootfstype=romfs slub_max_order=0"
 fi
-if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
+
+if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || [ "$have_con" != "$want_con" ] || \
+   [ "$have_flp" != "$want_flp" ] || ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
   flag=$([ "$want" = y ] && echo --enable || echo --disable)
+  cflag=$([ "$want_con" = y ] && echo --enable || echo --disable)
+  fflag=$([ "$want_flp" = y ] && echo --enable || echo --disable)
   scripts/config --file "$O/.config" $flag PRINTK $flag MACPLUS_BOOTLOG \
     $flag SERIAL_CORE $flag SERIAL_CORE_CONSOLE \
-    $flag SERIAL_MACPLUS_SCC $flag SERIAL_MACPLUS_SCC_CONSOLE
+    $flag SERIAL_MACPLUS_SCC $flag SERIAL_MACPLUS_SCC_CONSOLE \
+    $cflag FRAMEBUFFER_CONSOLE $cflag FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER \
+    $cflag FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION $cflag FONTS $cflag FONT_6x11 \
+    $cflag VT_CONSOLE $cflag FB_NOTIFY \
+    $fflag MACPLUS_FLOPPY
+  if [ "$want_con" = y ]; then
+    scripts/config --file "$O/.config" --disable FONT_8x8 --disable FONT_8x16
+  fi
   if [ "$want" = y ]; then
     scripts/config --file "$O/.config" --set-val LOG_BUF_SHIFT 12
   fi

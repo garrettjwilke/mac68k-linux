@@ -20,7 +20,7 @@
 #include "nugapp.h"
 
 #define NW_W	340
-#define NW_H	268
+#define NW_H	282
 #define NBTN_W	84
 #define NBTN_H	20
 #define NBTN_Y	(NW_H - 30)
@@ -56,7 +56,7 @@ struct dayna_wifi_join {
 } __attribute__((packed));
 
 static int win;
-static int active_tab = TAB_ETH;
+static int active_tab = TAB_WIFI;
 static int conn_type = TAB_ETH;		/* saved connection mode: TAB_ETH or TAB_SLIP */
 static int slip_speed = 9600;
 static int auto_conn = 1;
@@ -78,13 +78,14 @@ static const int bx[3] = { 12, (NW_W - NBTN_W) / 2, NW_W - 12 - NBTN_W };
 static int field_y(int i) { return 48 + i * 26; }
 
 #define WL_X	14
-#define WL_Y	42
+#define WL_Y	40
 #define WL_W	(NW_W - 28)
 #define WL_ROW	14
 #define WL_VIS	5
 #define WL_H	(WL_ROW * WL_VIS + 4)
-#define WF_SSID_Y	(WL_Y + WL_H + 10)
-#define WF_PASS_Y	(WF_SSID_Y + 25)
+#define WF_SSID_Y	(WL_Y + WL_H + 8)
+#define WF_PASS_Y	(WF_SSID_Y + 24)
+#define WF_AUTO_Y	(WF_PASS_Y + 28)
 
 static void init_fields(void)
 {
@@ -118,7 +119,7 @@ static void load_prefs(void)
 		e = l + strcspn(l, "\r\n");
 		if (*e) *e++ = 0;
 		if (!strcmp(l, "type=slip")) { conn_type = TAB_SLIP; active_tab = TAB_SLIP; }
-		else if (!strcmp(l, "type=ethernet")) { conn_type = TAB_ETH; active_tab = TAB_ETH; }
+		else if (!strcmp(l, "type=ethernet")) { conn_type = TAB_ETH; active_tab = TAB_WIFI; }
 		else if (!strcmp(l, "autoconnect=0")) auto_conn = 0;
 		else if (!strcmp(l, "autoconnect=1")) auto_conn = 1;
 		else if (!strncmp(l, "slip.speed=", 11))
@@ -265,15 +266,20 @@ static void do_wifi_join(void)
 {
 	struct dayna_wifi_join req;
 	struct dayna_wifi_entry ent;
-	int sec;
+	int step;
 
 	if (!wifi_ssid[0]) {
 		strcpy(status_msg, "Enter or select a Wi-Fi SSID first.");
 		return;
 	}
+	conn_type = TAB_ETH;
 	save_prefs();
 	strcpy(status_msg, "Joining Wi-Fi...");
 	draw();
+
+	/* Quiet eth0 polling while BlueSCSI's CYW43 performs the WPA2 handshake */
+	run_cmd("/sbin/ifconfig", "eth0", "down", NULL);
+
 	memset(&req, 0, sizeof(req));
 	strncpy(req.ssid, wifi_ssid, sizeof(req.ssid) - 1);
 	strncpy(req.key, wifi_pass, sizeof(req.key) - 1);
@@ -284,15 +290,24 @@ static void do_wifi_join(void)
 	if (dayna_ioctl_call(DAYNA_IOCTL_WIFI_JOIN, &req) == 0) {
 		int joined = 0;
 
-		for (sec = 1; sec <= 12; sec++) {
-			sleep(1);
+		/* Let CYW43 finish the WPA2 handshake undisturbed for 10s first */
+		for (step = 1; step <= 5; step++) {
+			sleep(2);
+			snprintf(status_msg, sizeof(status_msg), "Joining Wi-Fi... (%ds)", step * 2);
+			draw();
+		}
+		for (step = 0; step < 3; step++) {
+			if (step > 0) {
+				sleep(4);
+				snprintf(status_msg, sizeof(status_msg), "Joining Wi-Fi... (%ds)",
+					 10 + step * 4);
+				draw();
+			}
 			memset(&ent, 0, sizeof(ent));
 			if (dayna_ioctl_call(DAYNA_IOCTL_WIFI_INFO, &ent) == 0 && ent.ssid[0]) {
 				joined = 1;
 				break;
 			}
-			snprintf(status_msg, sizeof(status_msg), "Joining Wi-Fi... (%ds)", sec);
-			draw();
 		}
 		conn_type = TAB_ETH;
 		run_cmd("/bin/eth-up", fld_buf[TAB_ETH][F_ADDR],
@@ -302,8 +317,11 @@ static void do_wifi_join(void)
 			strcpy(status_msg, "Timed out waiting for Wi-Fi (check password).");
 		nug_reload(NUG_RELOAD_NET);
 	} else {
+		run_cmd("/bin/eth-up", fld_buf[TAB_ETH][F_ADDR],
+			fld_buf[TAB_ETH][F_ROUTER], fld_buf[TAB_ETH][F_DNS]);
 		strcpy(status_msg, "Wi-Fi join command failed.");
 		check_wifi_live();
+		nug_reload(NUG_RELOAD_NET);
 	}
 }
 
@@ -332,6 +350,19 @@ static void draw_radio(int x, int y, const char *label, int on)
 	if (on)
 		nug_fill(win, x + 2, y + 4, x + 8, y + 10, NUG_BLACK);
 	nug_text(win, x + 15, y, NUG_SYSTEM, NUG_TEXT_BLACK, label, strlen(label));
+}
+
+static void draw_checkbox(int x, int y, const char *label, int on)
+{
+	nug_frame(win, x, y + 1, x + 11, y + 12);
+	if (on) {
+		int k;
+		for (k = 0; k < 9; k++) {
+			nug_fill(win, x + 1 + k, y + 2 + k, x + 2 + k, y + 3 + k, NUG_BLACK);
+			nug_fill(win, x + 9 - k, y + 2 + k, x + 10 - k, y + 3 + k, NUG_BLACK);
+		}
+	}
+	nug_text(win, x + 18, y, NUG_SYSTEM, NUG_TEXT_BLACK, label, strlen(label));
 }
 
 static void draw_btn(int x, int y, int w, int h, const char *label, int def)
@@ -400,6 +431,8 @@ static void draw_wifi_tab(void)
 		}
 	}
 
+	draw_checkbox(14, WF_AUTO_Y, "Auto-connect on boot", auto_conn);
+
 	nug_fill(win, 12, NW_H - 76, NW_W - 12, NW_H - 75, NUG_BLACK);
 	nug_text(win, 14, NW_H - 68, NUG_MONO, NUG_TEXT_BLACK, wifi_live, strlen(wifi_live));
 	nug_text(win, 14, NW_H - 52, NUG_SYSTEM, NUG_TEXT_BLACK, status_msg, strlen(status_msg));
@@ -418,9 +451,9 @@ static void draw(void)
 	int i;
 
 	nug_fill(win, 0, 0, NW_W, NW_H, NUG_WHITE);
-	draw_radio(14, 14, "Ethernet", active_tab == TAB_ETH);
-	draw_radio(104, 14, "SLIP", active_tab == TAB_SLIP);
-	draw_radio(166, 14, "Wi-Fi", active_tab == TAB_WIFI);
+	draw_radio(14, 14, "Wi-Fi", active_tab == TAB_WIFI);
+	draw_radio(78, 14, "Ethernet", active_tab == TAB_ETH);
+	draw_radio(168, 14, "SLIP", active_tab == TAB_SLIP);
 	if (active_tab == TAB_SLIP) {
 		draw_radio(226, 14, "9600", slip_speed == 9600);
 		draw_radio(280, 14, "19200", slip_speed == 19200);
@@ -444,15 +477,9 @@ static void draw(void)
 			nug_fill(win, cx, y + 2, cx + 1, y + 17, NUG_BLACK);
 		}
 	}
-	nug_frame(win, 16, 130, 27, 141);
-	if (auto_conn) {
-		int k;
-		for (k = 0; k < 9; k++) {
-			nug_fill(win, 17 + k, 131 + k, 18 + k, 132 + k, NUG_BLACK);
-			nug_fill(win, 25 - k, 131 + k, 26 - k, 132 + k, NUG_BLACK);
-		}
-	}
-	nug_text(win, 34, 129, NUG_SYSTEM, NUG_TEXT_BLACK, "Auto-connect on boot", 20);
+	draw_checkbox(16, 129, "Auto-connect on boot", auto_conn);
+	draw_checkbox(14, WF_AUTO_Y, "Auto-connect on boot", auto_conn);
+
 	nug_fill(win, 12, NW_H - 76, NW_W - 12, NW_H - 75, NUG_BLACK);
 	nug_text(win, 14, NW_H - 68, NUG_MONO, NUG_TEXT_BLACK, wifi_live, strlen(wifi_live));
 	nug_text(win, 14, NW_H - 52, NUG_SYSTEM, NUG_TEXT_BLACK, status_msg, strlen(status_msg));
@@ -488,10 +515,10 @@ int main(void)
 		} else if (e.type == NUG_DOWN) {
 			int i;
 			if (e.y >= 10 && e.y <= 32) {
-				if (e.x >= 10 && e.x < 98) { active_tab = TAB_ETH; conn_type = TAB_ETH; }
-				else if (e.x >= 100 && e.x < 160) { active_tab = TAB_SLIP; conn_type = TAB_SLIP; }
-				else if (e.x >= 162 && e.x < 222) { active_tab = TAB_WIFI; check_wifi_live(); }
-				else if (active_tab == TAB_SLIP && e.x >= 224 && e.x < 278) slip_speed = 9600;
+				if (e.x >= 10 && e.x < 74) { active_tab = TAB_WIFI; conn_type = TAB_ETH; check_wifi_live(); }
+				else if (e.x >= 74 && e.x < 164) { active_tab = TAB_ETH; conn_type = TAB_ETH; }
+				else if (e.x >= 164 && e.x < 222) { active_tab = TAB_SLIP; conn_type = TAB_SLIP; }
+				else if (active_tab == TAB_SLIP && e.x >= 222 && e.x < 278) slip_speed = 9600;
 				else if (active_tab == TAB_SLIP && e.x >= 278) slip_speed = 19200;
 				draw();
 				continue;
@@ -514,6 +541,9 @@ int main(void)
 				}
 				if (e.x >= 88 && e.x <= NW_W - 14 && e.y >= WF_PASS_Y && e.y <= WF_PASS_Y + 19) {
 					wifi_focus = 1; draw(); continue;
+				}
+				if (e.y >= WF_AUTO_Y - 3 && e.y <= WF_AUTO_Y + 16 && e.x >= 12 && e.x <= 240) {
+					auto_conn = !auto_conn; draw(); continue;
 				}
 				if (e.y >= NBTN_Y && e.y <= NBTN_Y + NBTN_H) {
 					if (e.x >= bx[0] && e.x <= bx[0] + NBTN_W) { do_wifi_scan(); draw(); }

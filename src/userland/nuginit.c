@@ -102,6 +102,15 @@ static void touch(const char *path)
 }
 
 #ifdef NET_MOUNTS
+struct dayna_wifi_entry {
+	char ssid[64];
+	unsigned char bssid[6];
+	signed char rssi;
+	unsigned char channel;
+	unsigned char flags;
+	unsigned char _pad;
+} __attribute__((packed));
+
 struct dayna_wifi_join {
 	char ssid[64];
 	char key[64];
@@ -109,17 +118,27 @@ struct dayna_wifi_join {
 	unsigned char _pad;
 } __attribute__((packed));
 
-static void wifi_autojoin(const char *ssid, const char *pass)
+static int wifi_autojoin(const char *ssid, const char *pass)
 {
 	struct ifreq ifr;
+	struct dayna_wifi_entry ent;
 	struct dayna_wifi_join req;
-	int s;
+	int s, joined = 0;
 
 	if (!ssid || !ssid[0])
-		return;
+		return 0;
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s < 0)
-		return;
+		return 0;
+	/* If BlueSCSI already joined via bluescsi.ini, don't disrupt it */
+	memset(&ifr, 0, sizeof(ifr));
+	memset(&ent, 0, sizeof(ent));
+	strcpy(ifr.ifr_name, "eth0");
+	ifr.ifr_data = (char *)&ent;
+	if (ioctl(s, SIOCDEVPRIVATE + 0, &ifr) == 0 && ent.ssid[0]) {
+		close(s);
+		return 0;
+	}
 	memset(&ifr, 0, sizeof(ifr));
 	memset(&req, 0, sizeof(req));
 	strcpy(ifr.ifr_name, "eth0");
@@ -127,8 +146,10 @@ static void wifi_autojoin(const char *ssid, const char *pass)
 	if (pass)
 		strncpy(req.key, pass, sizeof(req.key) - 1);
 	ifr.ifr_data = (char *)&req;
-	ioctl(s, SIOCDEVPRIVATE + 2, &ifr);
+	if (ioctl(s, SIOCDEVPRIVATE + 2, &ifr) == 0)
+		joined = 1;
 	close(s);
+	return joined;
 }
 
 static void net_autoconnect(void)

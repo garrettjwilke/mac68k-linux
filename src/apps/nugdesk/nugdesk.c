@@ -20554,6 +20554,10 @@ static int if_up(const char *name, char *addr, char *peer)
 	return 1;
 }
 
+static int wifi_cached = -2;		/* -2: unchecked, -1: not BlueSCSI Wi-Fi, 0/1: joined */
+static long long wifi_checked_ms;
+static int wifi_cache_dirty;
+
 static int dayna_wifi_joined(void)
 {
 	struct ifreq ifr;
@@ -20567,9 +20571,16 @@ static int dayna_wifi_joined(void)
 	} __attribute__((packed)) ent;
 	int s, r;
 
+	/* Throttle SCSI WIFI_INFO ioctls: 12s when waiting to join, 30s once joined */
+	if (!wifi_cache_dirty && wifi_cached != -2 &&
+	    (modal() || loop_ms - wifi_checked_ms < (wifi_cached == 0 ? 12000 : 30000)))
+		return wifi_cached;
+
+	wifi_cache_dirty = 0;
+	wifi_checked_ms = loop_ms;
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s < 0)
-		return -1;
+		return wifi_cached == -2 ? -1 : wifi_cached;
 	memset(&ifr, 0, sizeof(ifr));
 	memset(&ent, 0, sizeof(ent));
 	strcpy(ifr.ifr_name, "eth0");
@@ -20577,8 +20588,10 @@ static int dayna_wifi_joined(void)
 	r = ioctl(s, 0x89F0 /* SIOCDEVPRIVATE + 0 */, &ifr);
 	close(s);
 	if (r != 0)
-		return -1;		/* not a BlueSCSI Wi-Fi DaynaPORT */
-	return ent.ssid[0] != 0 ? 1 : 0;
+		wifi_cached = -1;	/* not a BlueSCSI Wi-Fi DaynaPORT */
+	else
+		wifi_cached = ent.ssid[0] != 0 ? 1 : 0;
+	return wifi_cached;
 }
 
 static int net_up(void)
@@ -23725,8 +23738,12 @@ again:
 				prefs_load_home(0);
 			if (fl & NPR_APPS)
 				apps_scan_fs();
-			if (fl & NPR_NET)
+			if (fl & NPR_NET) {
+				wifi_cache_dirty = 1;
+				tray_shown = -1;
+				tray_check();
 				draw_menubar();
+			}
 			break;
 		}
 		case NP_SYSCTL: {

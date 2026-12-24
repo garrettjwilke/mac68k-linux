@@ -142,7 +142,8 @@ rm -f "$R/bin/evtest.gdb" && $FLTHDR -s 2048 "$R/bin/evtest" >/dev/null
 
 # 4. Network scripts & web files
 install -m 755 "$U/net-up" "$R/bin/net-up"
-install -m 755 "$U/eth-up" "$R/bin/eth-up"
+${CROSS}gcc $COMMON_CC -o "$R/bin/eth-up" "$U/eth-up.c"
+rm -f "$R/bin/eth-up.gdb" && $FLTHDR -s 2048 "$R/bin/eth-up" >/dev/null
 ln -sf /tmp/resolv.conf "$R/etc/resolv.conf"
 printf '127.0.0.1\tlocalhost\n10.0.2.15\tmacplus\n' > "$R/etc/hosts"
 mkdir -p "$R/www/cgi-bin"

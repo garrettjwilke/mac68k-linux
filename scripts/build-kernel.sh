@@ -70,8 +70,17 @@ else
   want_cmd="root=mtd0 rootfstype=romfs slub_max_order=0"
 fi
 
+have_8x16=$(grep -q "^CONFIG_FONT_8x16=y" "$O/.config" && echo y || echo n)
+have_fbnotify=$(grep -q "^CONFIG_FB_NOTIFY=y" "$O/.config" && echo y || echo n)
+have_busy=$(grep -q "^CONFIG_NET_RX_BUSY_POLL=y" "$O/.config" && echo y || echo n)
+have_vthw=$(grep -q "^CONFIG_VT_HW_CONSOLE_BINDING=y" "$O/.config" && echo y || echo n)
+want_fbnotify=$want_con
+
 if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || [ "$have_con" != "$want_con" ] || \
-   [ "$have_flp" != "$want_flp" ] || ! grep -q "^CONFIG_FONT_6x11=y" "$O/.config" || \
+   [ "$have_flp" != "$want_flp" ] || \
+   [ "$have_8x16" != n ] || [ "$have_fbnotify" != "$want_fbnotify" ] || \
+   [ "$have_busy" != n ] || [ "$have_vthw" != n ] || \
+   ! grep -q "^CONFIG_FONT_6x11=y" "$O/.config" || \
    ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" "$O/.config"; then
   flag=$([ "$want" = y ] && echo --enable || echo --disable)
   cflag=$([ "$want_con" = y ] && echo --enable || echo --disable)
@@ -84,6 +93,8 @@ if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || [ "$have_con" != "$wa
     $cflag VT_CONSOLE $cflag FB_NOTIFY \
     --enable FONT_SUPPORT --enable FONTS --enable FONT_6x11 \
     --disable FONT_8x8 --disable FONT_8x16 \
+    --disable NET_RX_BUSY_POLL --disable VT_HW_CONSOLE_BINDING \
+    --disable IO_URING_BPF \
     $fflag MACPLUS_FLOPPY
   if [ "$want" = y ]; then
     scripts/config --file "$O/.config" --set-val LOG_BUF_SHIFT 12

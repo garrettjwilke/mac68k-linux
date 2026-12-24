@@ -27,7 +27,10 @@
 #include <termios.h>
 #include <unistd.h>
 #include <linux/kd.h>
+#include <linux/route.h>
 #include <linux/sockios.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/syscall.h>
@@ -156,6 +159,8 @@ static int wifi_autojoin(const char *ssid, const char *pass)
 	return joined;
 }
 
+static void eth_up_now(const char *addr, const char *gw, const char *dns);
+
 static void net_autoconnect(void)
 {
 	char buf[768], *l, *e;
@@ -190,14 +195,94 @@ static void net_autoconnect(void)
 	}
 	if (!autoconn)
 		return;
-	if (!is_slip && access("/bin/eth-up", X_OK) == 0) {
-		char *const av[] = { "/bin/eth-up", e_addr, e_gw, e_dns, 0 };
+	if (!is_slip) {
 		if (w_ssid[0])
 			wifi_autojoin(w_ssid, w_pass);
-		start("/bin/eth-up", av, 0, 0, 0);
-	} else if (is_slip && access("/bin/net-up", X_OK) == 0) {
+		eth_up_now(e_addr, e_gw, e_dns);
+	} else if (access("/bin/net-up", X_OK) == 0) {
 		char *const av[] = { "/bin/net-up", s_addr, s_peer, s_dns, 0 };
 		start("/bin/net-up", av, 0, 0, 0);
+	}
+}
+
+/* Bring Ethernet up in init itself: a shell eth-up maps BusyBox (~350 KB). */
+static void eth_up_now(const char *addr, const char *gw, const char *dns)
+{
+	struct ifreq r;
+	struct rtentry rt;
+	struct sockaddr_in *sin;
+	int s, fd;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return;
+
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, "lo", IFNAMSIZ - 1);
+	sin = (struct sockaddr_in *)&r.ifr_addr;
+	sin->sin_family = AF_INET;
+	inet_aton("127.0.0.1", &sin->sin_addr);
+	ioctl(s, SIOCSIFADDR, &r);
+	if (ioctl(s, SIOCGIFFLAGS, &r) == 0) {
+		r.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(s, SIOCSIFFLAGS, &r);
+	}
+
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, "eth0", IFNAMSIZ - 1);
+	sin = (struct sockaddr_in *)&r.ifr_addr;
+	sin->sin_family = AF_INET;
+	if (!inet_aton(addr, &sin->sin_addr) || ioctl(s, SIOCSIFADDR, &r) < 0) {
+		close(s);
+		return;
+	}
+	sin = (struct sockaddr_in *)&r.ifr_netmask;
+	sin->sin_family = AF_INET;
+	inet_aton("255.255.255.0", &sin->sin_addr);
+	ioctl(s, SIOCSIFNETMASK, &r);
+	if (ioctl(s, SIOCGIFFLAGS, &r) == 0) {
+		r.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(s, SIOCSIFFLAGS, &r);
+	}
+
+	memset(&rt, 0, sizeof(rt));
+	sin = (struct sockaddr_in *)&rt.rt_dst;
+	sin->sin_family = AF_INET;
+	sin = (struct sockaddr_in *)&rt.rt_genmask;
+	sin->sin_family = AF_INET;
+	ioctl(s, SIOCDELRT, &rt);
+	sin = (struct sockaddr_in *)&rt.rt_gateway;
+	sin->sin_family = AF_INET;
+	inet_aton(gw, &sin->sin_addr);
+	rt.rt_flags = RTF_UP | RTF_GATEWAY;
+	ioctl(s, SIOCADDRT, &rt);
+	close(s);
+
+	fd = open("/tmp/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		char line[40];
+		char *p = line;
+		const char *d = dns && dns[0] ? dns : gw;
+
+		memcpy(p, "nameserver ", 11);
+		p += 11;
+		while (*d && p < line + sizeof(line) - 2)
+			*p++ = *d++;
+		*p++ = '\n';
+		write(fd, line, p - line);
+		close(fd);
+	}
+}
+
+static void drop_text_cache(void)
+{
+	int fd = open("/proc/nugget_text_cache", O_WRONLY);
+
+	if (fd >= 0) {
+		/* Evict and leave the cache off: idle NugDesk must not keep
+		 * sntp (~32 KB) or BusyBox (~350 KB) after they exit. */
+		write(fd, "0", 1);
+		close(fd);
 	}
 }
 #endif
@@ -254,6 +339,7 @@ int main(void)
 	mount("scsi3", "/root/nugwiki", "macfat", MS_RDONLY, 0);
 #endif
 	net_autoconnect();
+	drop_text_cache();
 #endif
 
 	/* which of them this machine has (the Lisa: no serial port) */
@@ -276,6 +362,9 @@ int main(void)
 		else
 			kept[0].pid = 0;
 	}
+#ifdef NET_MOUNTS
+	drop_text_cache();
+#endif
 #else
 	/* Autoboot straight into NugDesk without spawning /bin/sh for /etc/rc or /etc/profile. */
 	if (!kept[0].absent &&

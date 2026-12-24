@@ -3816,15 +3816,9 @@ static int win_fast_draw(struct win *w);	/* (defined with the app windows) */
 
 static int band_alloc(void)
 {
-	long fr;
-
 	if (band_buf)
 		return 1;
-	fr = mem_avail();
-	if ((fr < 0 || fr >= 384L * 1024) && (band_buf = malloc(STRIDE * SH))) {
-		band_rows = SH;
-		return 1;
-	}
+	/* Keep the 8 KB row buffer. A full-screen band is 22 KB the idle desktop can spare. */
 	if ((band_buf = malloc(BATCH_ROWS * STRIDE))) {
 		band_rows = BATCH_ROWS;
 		return 1;
